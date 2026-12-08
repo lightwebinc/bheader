@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,8 +35,18 @@ import (
 	"github.com/lightwebinc/bheader/tracker"
 )
 
-// version is stamped at build time (-X main.version=...).
+// version is stamped at build time (-X main.version=...). A binary made by
+// "go install module@version" has no stamp and says the module's version.
 var version = "dev"
+
+func init() {
+	if version != "dev" {
+		return
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		version = strings.TrimPrefix(bi.Main.Version, "v")
+	}
+}
 
 type sources []string
 

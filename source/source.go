@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lightwebinc/headerd/chain"
-	"github.com/lightwebinc/headerd/tracker"
+	"github.com/lightwebinc/bheader/chain"
+	"github.com/lightwebinc/bheader/tracker"
 )
 
 // Source feeds one tracker until its context ends.
@@ -56,7 +56,7 @@ func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, 
 }
 
 // Chaintracks follows a service that speaks the chaintracks v2 routes:
-// another headerd, a chaintracks server, or a broadcaster that serves them.
+// another bheaderd, a chaintracks server, or a broadcaster that serves them.
 // It asks for the headers above the tracker's tip, listens to the service's
 // tip stream, and asks again when the stream names a header the tracker
 // does not hold.

@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  # headerd is a daemon every host runs, so a release carries the binary:
+  # bheaderd is a daemon every host runs, so a release carries the binary:
   # each platform a static binary in a tarball beside the license.
   build:
     runs-on: ubuntu-latest
@@ -44,11 +44,11 @@ jobs:
         run: |
           set -eux
           version="${GITHUB_REF_NAME#v}"
-          dir="headerd_${version}_${GOOS}_${GOARCH}"
+          dir="bheader_${version}_${GOOS}_${GOARCH}"
           mkdir -p "dist/${dir}"
           GOWORK=off go build -trimpath -buildvcs=false \
             -ldflags "-s -w -X main.version=${version}" \
-            -o "dist/${dir}/headerd" ./cmd/headerd
+            -o "dist/${dir}/bheaderd" ./cmd/bheaderd
           # The license travels inside the tarball. The binary links only
           # the Go standard library.
           cp LICENSE NOTICE README.md "dist/${dir}/"
@@ -57,7 +57,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: headerd_${{ matrix.goos }}_${{ matrix.goarch }}
+          name: bheader_${{ matrix.goos }}_${{ matrix.goarch }}
           path: |
             dist/*.tar.gz
             dist/*.sha256

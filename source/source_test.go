@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightwebinc/headerd/api"
-	"github.com/lightwebinc/headerd/chain"
-	"github.com/lightwebinc/headerd/internal/testchain"
+	"github.com/lightwebinc/bheader/api"
+	"github.com/lightwebinc/bheader/chain"
+	"github.com/lightwebinc/bheader/internal/testchain"
 )
 
 func until(t *testing.T, what string, ok func() bool) {

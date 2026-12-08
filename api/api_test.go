@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightwebinc/headerd/chain"
-	"github.com/lightwebinc/headerd/internal/testchain"
-	"github.com/lightwebinc/headerd/tracker"
+	"github.com/lightwebinc/bheader/chain"
+	"github.com/lightwebinc/bheader/internal/testchain"
+	"github.com/lightwebinc/bheader/tracker"
 )
 
 func serve(t *testing.T, tr *tracker.Tracker, cors string) *httptest.Server {
@@ -96,7 +96,7 @@ func TestNative(t *testing.T) {
 		t.Fatalf("health %v", v)
 	}
 	body, _ := getBytes(t, srv.URL+"/metrics")
-	for _, want := range []string{"headerd_ready 1\n", "headerd_tip_height 5\n", `headerd_source_headers_total{source="test",result="extended"} 5`, `result="refused_work"} 0`} {
+	for _, want := range []string{"bheader_ready 1\n", "bheader_tip_height 5\n", `bheader_source_headers_total{source="test",result="extended"} 5`, `result="refused_work"} 0`} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("metrics lack %q:\n%s", want, body)
 		}

@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightwebinc/headerd/chain"
-	"github.com/lightwebinc/headerd/tracker"
+	"github.com/lightwebinc/bheader/chain"
+	"github.com/lightwebinc/bheader/tracker"
 )
 
 // Easy is the regression-test limit: about every second hash meets it.

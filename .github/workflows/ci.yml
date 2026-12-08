@@ -40,11 +40,11 @@ jobs:
           GOWORK: "off"
         run: |
           set -eux
-          GOOS=linux GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/headerd
-          GOOS=linux GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/headerd
-          GOOS=freebsd GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/headerd
-          GOOS=freebsd GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/headerd
-          GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/headerd
+          GOOS=linux GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/bheaderd
+          GOOS=linux GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/bheaderd
+          GOOS=freebsd GOARCH=amd64 go build -trimpath -o /dev/null ./cmd/bheaderd
+          GOOS=freebsd GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/bheaderd
+          GOOS=darwin GOARCH=arm64 go build -trimpath -o /dev/null ./cmd/bheaderd
 
   lint:
     name: golangci-lint

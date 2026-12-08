@@ -1,4 +1,4 @@
-# Running headerd
+# Running bheaderd
 
 ## Flags
 
@@ -12,8 +12,8 @@
 | `-cors` | none | sent as `Access-Control-Allow-Origin`, usually `*`, for a wallet in a browser |
 | `-version` | | print the version |
 
-One directory belongs to one process: a second `headerd` on it refuses to
-start. One directory also belongs to one network: `headerd` refuses to start
+One directory belongs to one process: a second `bheaderd` on it refuses to
+start. One directory also belongs to one network: `bheaderd` refuses to start
 on a file that begins at another network's genesis, and leaves the file as
 it is.
 
@@ -22,29 +22,29 @@ it is.
 | Kind | URL | What it is |
 | --- | --- | --- |
 | `bulk` | a folder | an index, `<network>NetBlockHeaders.json`, and the header files it lists. Read once at start: a tracker with nothing catches up in seconds. The services are followed beside it from the start, so a bulk source that is slow or down holds nothing back |
-| `chaintracks` | the base of the chaintracks v2 routes | another `headerd`, a chaintracks server, or a broadcaster that serves them. Followed for as long as the process runs: its tip stream, and a poll every 30 seconds |
+| `chaintracks` | the base of the chaintracks v2 routes | another `bheaderd`, a chaintracks server, or a broadcaster that serves them. Followed for as long as the process runs: its tip stream, and a poll every 30 seconds |
 
 Give more than one, of more than one kind, run by different parties. A
 source is named in `/v1/sources` and the metrics by its kind; a second of
 the same kind is `chaintracks-2`, and so on.
 
-`headerd` has no default source. The requests to the sources you give are
+`bheaderd` has no default source. The requests to the sources you give are
 the only traffic it sends.
 
 ## A service unit
 
 ```ini
 [Unit]
-Description=headerd block header tracker
+Description=bheaderd block header tracker
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/headerd -network main -dir /var/lib/headerd \
+ExecStart=/usr/local/bin/bheaderd -network main -dir /var/lib/bheader \
     -source bulk=https://bulk.example.net/blockheaders \
     -source chaintracks=https://headers.example.net/chaintracks/v2
 DynamicUser=yes
-StateDirectory=headerd
+StateDirectory=bheader
 Restart=always
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -93,18 +93,18 @@ what a private chain is.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `headerd_ready` | | 1 when the chain has passed the last checkpoint and answers |
-| `headerd_storage_failed` | | 1 when a write or a read failed: nothing is taken or answered, and the process exits to be started again |
-| `headerd_tip_height` | | the tip's height |
-| `headerd_tip_time_seconds` | | the time in the tip's header; `time() - headerd_tip_time_seconds` is how old the tip is |
-| `headerd_reorgs_total` | | changes of the best chain that removed headers |
-| `headerd_branch_headers` | | headers kept on branches with less work |
-| `headerd_source_headers_total` | `source`, `result` | what each source offered: `extended`, `branched`, `known`, or `refused_<reason>` |
-| `headerd_source_claimed_height` | `source` | the tip height the source last said it has |
-| `headerd_source_up` | `source` | 1 when the source last worked |
+| `bheader_ready` | | 1 when the chain has passed the last checkpoint and answers |
+| `bheader_storage_failed` | | 1 when a write or a read failed: nothing is taken or answered, and the process exits to be started again |
+| `bheader_tip_height` | | the tip's height |
+| `bheader_tip_time_seconds` | | the time in the tip's header; `time() - bheader_tip_time_seconds` is how old the tip is |
+| `bheader_reorgs_total` | | changes of the best chain that removed headers |
+| `bheader_branch_headers` | | headers kept on branches with less work |
+| `bheader_source_headers_total` | `source`, `result` | what each source offered: `extended`, `branched`, `known`, or `refused_<reason>` |
+| `bheader_source_claimed_height` | `source` | the tip height the source last said it has |
+| `bheader_source_up` | `source` | 1 when the source last worked |
 
-Worth an alert: `headerd_ready == 0` for longer than a start takes;
-`headerd_storage_failed == 1`; a tip older than an hour or two; any
+Worth an alert: `bheader_ready == 0` for longer than a start takes;
+`bheader_storage_failed == 1`; a tip older than an hour or two; any
 `refused_work`, `refused_rule`, `refused_time` or `refused_checkpoint` (a
 source offered a header that breaks a rule or belongs to another chain,
 which an honest source never does); any `refused_full` (a source is filling

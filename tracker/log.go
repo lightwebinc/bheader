@@ -7,7 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/lightwebinc/headerd/chain"
+	"github.com/lightwebinc/bheader/chain"
 )
 
 // log is the best chain's headers by height: 80 bytes each, nothing else.

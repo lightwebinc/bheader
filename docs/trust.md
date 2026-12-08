@@ -1,4 +1,4 @@
-# What headerd checks, and what it trusts
+# What bheaderd checks, and what it trusts
 
 ## The checks
 
@@ -13,14 +13,14 @@ Every header, from every source, at every start:
 | It is not another header at a checkpoint's height, and does not branch from below a checkpoint the chain has passed | `checkpoint` | a long-range rewrite, and another chain's headers |
 | Its time is after the median of the eleven headers before it | `time` | a header stamped back to move the rule |
 | Its time is not more than two hours ahead of this clock | `future` | a header stamped ahead to move the rule |
-| Past the last checkpoint, a branch does not leave the chain further back than `headerd` follows (4,096 headers) | `deep` | unbounded work on old branches |
+| Past the last checkpoint, a branch does not leave the chain further back than `bheaderd` follows (4,096 headers) | `deep` | unbounded work on old branches |
 | No more than 131,072 headers are kept on branches | `full` | a source that fills memory with branches |
 
 A header offered after storage failed is refused as `storage`: see
 [below](#when-storage-fails).
 
 A refused header is not stored. It is counted against the source that
-offered it (`/v1/sources`, `headerd_source_headers_total`).
+offered it (`/v1/sources`, `bheader_source_headers_total`).
 
 Headers are checked again when the process starts: it does not trust its own
 disk. A header that fails, and everything after it, is dropped and fetched
@@ -31,7 +31,7 @@ again.
 Since height 504,032 on mainnet, a header's target is set from the work done
 and the time taken over 144 blocks ending at its parent, each end of that
 window being the median by time of three consecutive headers. The rule needs
-headers only, so `headerd` computes it and requires the header's bits to
+headers only, so `bheaderd` computes it and requires the header's bits to
 equal the result.
 
 This is held to the chain itself. The tests run every mainnet header above
@@ -41,7 +41,7 @@ twenty-minute exception) through this code, and every one matches. The
 cumulative work computed at the checkpoints equals what independent public
 services report.
 
-Below that height the rules changed several times. `headerd` does not
+Below that height the rules changed several times. `bheaderd` does not
 re-implement retired rules: there it checks work, linkage and the time
 rule, and the checkpoints fix the rest, because every header below a
 checkpoint is linked to it by hash.
@@ -61,7 +61,7 @@ there for a tracker that is still catching up:
 - **A tracker that was fed a wrong chain is not stuck on it.** Below the
   retired-rule height a header's difficulty cannot be checked, so a chain
   can be made cheaply there that shows more work than the real one. While
-  there are checkpoints ahead, `headerd` keeps a branch from anywhere above
+  there are checkpoints ahead, `bheaderd` keeps a branch from anywhere above
   the last checkpoint it passed, and the branch that reaches the next
   checkpoint becomes the chain, however much work the other shows. An honest
   source is enough to bring it back; nothing has to be deleted by hand.
@@ -79,13 +79,13 @@ nothing at or below a checkpoint is ever replaced.
 | That the best chain is among the sources | a source can withhold | any number of sources of more than one kind; each source's claimed height and lag are shown; a source behind the others is visible |
 | This machine's clock, within two hours | the future-time rule needs one | a header refused as `future` is offered again later and accepted then |
 
-`headerd` answers nothing until the chain has passed the last checkpoint
+`bheaderd` answers nothing until the chain has passed the last checkpoint
 and carries the minimum work: until then every route answers `503`, never a
 header and never `404`.
 
 ## When storage fails
 
-A write or a read that fails (a full disk, a bad block) leaves `headerd`
+A write or a read that fails (a full disk, a bad block) leaves `bheaderd`
 unable to say what it holds. From that moment it takes no header, every
 route answers `503`, `/healthz` and the metrics say `storage_failed`, and
 the process exits with an error so that whatever runs it starts it again. A
@@ -95,7 +95,7 @@ never answered as "no such header".
 
 ## What is not checked
 
-- **Transactions.** `headerd` sees headers only. Whether a block's
+- **Transactions.** `bheaderd` sees headers only. Whether a block's
   transactions are valid is what the proof of work is evidence of, not
   something a header tracker can check.
 - **Version rules.** A header's version field is not held to anything.
@@ -105,7 +105,7 @@ never answered as "no such header".
 
 - `404` means the chain has no such header or height. A proof that names it
   does not verify.
-- `503` means `headerd` cannot say: it is catching up, or its storage
+- `503` means `bheaderd` cannot say: it is catching up, or its storage
   failed. Ask again; do not treat the proof as bad.
 - A header found by hash is on the best chain. A header on a branch is not
   answered: nothing should be verified against it.
@@ -114,7 +114,7 @@ never answered as "no such header".
 
 ## Privacy
 
-`headerd` holds no key and has no accounts. It writes no request log. It
+`bheaderd` holds no key and has no accounts. It writes no request log. It
 listens on loopback and, when asked, a Unix socket. A caller is not asked
 who it is, and nothing about a caller is kept. What leaves the machine is
 only the requests to the sources it was given, which ask for headers by

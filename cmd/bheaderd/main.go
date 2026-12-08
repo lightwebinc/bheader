@@ -1,8 +1,8 @@
-// Command headerd keeps a network's block headers and answers what the
+// Command bheaderd keeps a network's block headers and answers what the
 // root is at a height and what the tip is, for anything on the machine: an
 // overlay host, a wallet, a command. It does nothing else.
 //
-//	headerd -network main -dir /var/lib/headerd \
+//	bheaderd -network main -dir /var/lib/bheader \
 //	    -source bulk=https://example.net/blockheaders \
 //	    -source chaintracks=https://example.net/chaintracks/v2
 //
@@ -28,10 +28,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/lightwebinc/headerd/api"
-	"github.com/lightwebinc/headerd/chain"
-	"github.com/lightwebinc/headerd/source"
-	"github.com/lightwebinc/headerd/tracker"
+	"github.com/lightwebinc/bheader/api"
+	"github.com/lightwebinc/bheader/chain"
+	"github.com/lightwebinc/bheader/source"
+	"github.com/lightwebinc/bheader/tracker"
 )
 
 // version is stamped at build time (-X main.version=...).
@@ -46,7 +46,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, nil); err != nil {
-		fmt.Fprintln(os.Stderr, "headerd:", err)
+		fmt.Fprintln(os.Stderr, "bheaderd:", err)
 		os.Exit(1)
 	}
 }
@@ -54,7 +54,7 @@ func main() {
 // run is the command. listening, when not nil, is told the address the
 // HTTP listener took (for a test that asks for port 0).
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening func(net.Addr)) error {
-	fs := flag.NewFlagSet("headerd", flag.ContinueOnError)
+	fs := flag.NewFlagSet("bheaderd", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var srcs sources
 	network := fs.String("network", "main", "the network: main, test, or the path of a private chain's profile (JSON)")
@@ -63,7 +63,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	socket := fs.String("socket", "", "a Unix socket to serve on as well")
 	cors := fs.String("cors", "", "send this Access-Control-Allow-Origin (usually *), for a wallet in a browser")
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another headerd is one)")
+	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -106,7 +106,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	if params.MinWork != nil {
 		trust = append(trust, "minimum_work", fmt.Sprintf("%x", params.MinWork))
 	}
-	logger.Info("headerd trusts its release's checkpoint and minimum work, and that the chain with the most work among its sources is the chain", trust...)
+	logger.Info("bheaderd trusts its release's checkpoint and minimum work, and that the chain with the most work among its sources is the chain", trust...)
 	if *dir == "" {
 		logger.Warn("no -dir: headers are kept in memory and fetched again at the next start")
 	}

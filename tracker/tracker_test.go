@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightwebinc/headerd/chain"
+	"github.com/lightwebinc/bheader/chain"
 )
 
 const easy = 0x207fffff

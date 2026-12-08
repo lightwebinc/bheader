@@ -20,8 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/lightwebinc/headerd/chain"
-	"github.com/lightwebinc/headerd/tracker"
+	"github.com/lightwebinc/bheader/chain"
+	"github.com/lightwebinc/bheader/tracker"
 )
 
 // MaxHeaders is the most headers one request is answered with.
@@ -434,45 +434,45 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	if st.Ready {
 		ready = 1
 	}
-	gauge("headerd_ready", "1 when the chain has passed the last checkpoint and answers.", ready)
+	gauge("bheader_ready", "1 when the chain has passed the last checkpoint and answers.", ready)
 	failed := 0
 	if st.Failed {
 		failed = 1
 	}
-	gauge("headerd_storage_failed", "1 when storage failed: nothing is taken or answered until a restart.", failed)
-	gauge("headerd_tip_height", "Height of the best chain's tip.", st.Tip.Height)
-	gauge("headerd_tip_time_seconds", "Time in the best chain's tip header.", st.Tip.Header.Time())
-	gauge("headerd_branch_headers", "Headers kept on branches with less work.", st.Branch)
-	fmt.Fprintf(&b, "# HELP headerd_reorgs_total Changes of the best chain that removed headers.\n# TYPE headerd_reorgs_total counter\nheaderd_reorgs_total %d\n", st.Reorgs)
+	gauge("bheader_storage_failed", "1 when storage failed: nothing is taken or answered until a restart.", failed)
+	gauge("bheader_tip_height", "Height of the best chain's tip.", st.Tip.Height)
+	gauge("bheader_tip_time_seconds", "Time in the best chain's tip header.", st.Tip.Header.Time())
+	gauge("bheader_branch_headers", "Headers kept on branches with less work.", st.Branch)
+	fmt.Fprintf(&b, "# HELP bheader_reorgs_total Changes of the best chain that removed headers.\n# TYPE bheader_reorgs_total counter\nbheader_reorgs_total %d\n", st.Reorgs)
 	names := make([]string, 0, len(st.Sources))
 	for name := range st.Sources {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	b.WriteString("# HELP headerd_source_headers_total Headers a source offered, by what became of them.\n# TYPE headerd_source_headers_total counter\n")
+	b.WriteString("# HELP bheader_source_headers_total Headers a source offered, by what became of them.\n# TYPE bheader_source_headers_total counter\n")
 	for _, name := range names {
 		src := st.Sources[name]
 		for _, r := range []struct {
 			result string
 			n      uint64
 		}{{"extended", src.Extended}, {"branched", src.Branched}, {"known", src.Known}} {
-			fmt.Fprintf(&b, "headerd_source_headers_total{source=%q,result=%q} %d\n", name, r.result, r.n)
+			fmt.Fprintf(&b, "bheader_source_headers_total{source=%q,result=%q} %d\n", name, r.result, r.n)
 		}
 		for _, reason := range tracker.Reasons() {
-			fmt.Fprintf(&b, "headerd_source_headers_total{source=%q,result=%q} %d\n", name, "refused_"+reason, src.Refused[reason])
+			fmt.Fprintf(&b, "bheader_source_headers_total{source=%q,result=%q} %d\n", name, "refused_"+reason, src.Refused[reason])
 		}
 	}
-	b.WriteString("# HELP headerd_source_claimed_height Tip height a source last said it has.\n# TYPE headerd_source_claimed_height gauge\n")
+	b.WriteString("# HELP bheader_source_claimed_height Tip height a source last said it has.\n# TYPE bheader_source_claimed_height gauge\n")
 	for _, name := range names {
-		fmt.Fprintf(&b, "headerd_source_claimed_height{source=%q} %d\n", name, st.Sources[name].Claimed)
+		fmt.Fprintf(&b, "bheader_source_claimed_height{source=%q} %d\n", name, st.Sources[name].Claimed)
 	}
-	b.WriteString("# HELP headerd_source_up 1 when a source last worked.\n# TYPE headerd_source_up gauge\n")
+	b.WriteString("# HELP bheader_source_up 1 when a source last worked.\n# TYPE bheader_source_up gauge\n")
 	for _, name := range names {
 		up := 1
 		if st.Sources[name].Err != "" {
 			up = 0
 		}
-		fmt.Fprintf(&b, "headerd_source_up{source=%q} %d\n", name, up)
+		fmt.Fprintf(&b, "bheader_source_up{source=%q} %d\n", name, up)
 	}
 	_, _ = w.Write([]byte(b.String()))
 }

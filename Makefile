@@ -1,7 +1,7 @@
 # GOWORK=off everywhere on purpose: what is tested is what go.mod says, and
 # go.mod says nothing but the standard library.
 
-.PHONY: verify test vet fmt-check deps-check headerd
+.PHONY: verify test vet fmt-check deps-check bheaderd
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
@@ -14,8 +14,8 @@ vet:
 	GOWORK=off go vet ./...
 
 # The daemon, into bin/: one static binary.
-headerd:
-	GOWORK=off CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/headerd ./cmd/headerd
+bheaderd:
+	GOWORK=off CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/bheaderd ./cmd/bheaderd
 
 fmt-check:
 	@test -z "$$(gofmt -l .)" || { echo "gofmt:"; gofmt -l .; exit 1; }
@@ -25,6 +25,6 @@ fmt-check:
 # binary contains whatever it imports.
 deps-check:
 	@set -eu; \
-	if [ -s go.sum ]; then echo "deps-check: go.sum is not empty: headerd imports only the standard library"; exit 1; fi; \
+	if [ -s go.sum ]; then echo "deps-check: go.sum is not empty: bheaderd imports only the standard library"; exit 1; fi; \
 	mods=$$(GOWORK=off go list -m all | wc -l); \
-	if [ "$$mods" != "1" ]; then echo "deps-check: headerd imports only the standard library, found:"; GOWORK=off go list -m all; exit 1; fi
+	if [ "$$mods" != "1" ]; then echo "deps-check: bheaderd imports only the standard library, found:"; GOWORK=off go list -m all; exit 1; fi

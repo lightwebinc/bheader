@@ -1,0 +1,38 @@
+headerd
+Copyright 2026 Lightweb Inc. (https://lightweb.net)
+
+=========================================================================
+
+headerd keeps a network's block headers: it takes headers from the
+sources it is given, checks each one itself (the proof of work, the
+difficulty rule, a checkpoint), keeps the chain with the most work, and
+answers what the merkle root is at a height and what the tip is. It holds
+no key and has no accounts.
+
+=========================================================================
+Third-Party Standards
+
+  BRC-67:  Simplified Payment Verification
+  BRC-74:  BSV Unified Merkle Path
+  BRC-100: Wallet-to-Application Interface
+  BSV Blockchain Standards Repository
+  https://github.com/bsv-blockchain/BRCs/
+
+=========================================================================
+Interoperability
+
+headerd serves the routes existing programs already call: the chaintracks
+v2 routes and the legacy chaintracks routes, as wallets and overlay hosts
+in the field use them, and its own /v1 routes (docs/interface.md). Those
+route shapes are interfaces; no code of the programs that define or call
+them is included.
+
+=========================================================================
+Third-Party Software
+
+None. headerd imports only the Go standard library, a rule this
+repository enforces in CI (make deps-check). A release binary contains
+the Go runtime and standard library, which are distributed under the
+BSD-style license at https://go.dev/LICENSE.
+
+=========================================================================

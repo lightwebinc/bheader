@@ -1,0 +1,306 @@
+// Package source brings headers to a tracker from somewhere else. A source
+// only proposes: the tracker checks every header it is offered, so what a
+// source can affect is how soon the tracker learns of a header, never what
+// the tracker holds.
+package source
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/lightwebinc/headerd/chain"
+	"github.com/lightwebinc/headerd/tracker"
+)
+
+// Source feeds one tracker until its context ends.
+type Source interface {
+	// Name is the label the tracker counts the source by.
+	Name() string
+	// Run feeds t. It returns when ctx ends, or when the source has
+	// nothing more to give (a bulk source).
+	Run(ctx context.Context, t *tracker.Tracker) error
+}
+
+// maxBody bounds what one answer may be: 10,000 headers, or a bulk file.
+const maxBody = 64 << 20
+
+func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("%s: status %d", url, resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s: answer over %d bytes", url, limit)
+	}
+	return b, nil
+}
+
+// Chaintracks follows a service that speaks the chaintracks v2 routes:
+// another headerd, a chaintracks server, or a broadcaster that serves them.
+// It asks for the headers above the tracker's tip, listens to the service's
+// tip stream, and asks again when the stream names a header the tracker
+// does not hold.
+type Chaintracks struct {
+	// Label is the source's name. Empty is "chaintracks".
+	Label string
+	// Base is the routes' base, for example http://127.0.0.1:8090/chaintracks/v2.
+	Base string
+	// Client makes the requests. Nil is a client with a 30 s timeout for
+	// requests; the stream has none.
+	Client *http.Client
+	// Poll is how often the service is asked when its stream is silent or
+	// down. Zero is 30 s.
+	Poll time.Duration
+	// Batch is how many headers one request asks for. Zero is 2000.
+	Batch uint32
+}
+
+// Name is the source's label.
+func (c *Chaintracks) Name() string {
+	if c.Label != "" {
+		return c.Label
+	}
+	return "chaintracks"
+}
+
+// errDiverged is a service whose chain leaves the tracker's further back
+// than the tracker follows.
+var errDiverged = errors.New("the service's chain leaves this one too far back to follow")
+
+// Run follows the service until ctx ends.
+func (c *Chaintracks) Run(ctx context.Context, t *tracker.Tracker) error {
+	client := c.Client
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	poll := c.Poll
+	if poll == 0 {
+		poll = 30 * time.Second
+	}
+	base := strings.TrimRight(c.Base, "/")
+	wake := make(chan struct{}, 1)
+	go c.listen(ctx, base, t, wake)
+	tick := time.NewTicker(poll)
+	defer tick.Stop()
+	for {
+		claimed, err := c.sync(ctx, client, base, t)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		t.Report(c.Name(), claimed, err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-wake:
+		case <-tick.C:
+		}
+	}
+}
+
+// sync offers the tracker what the service has above the tracker's tip, and
+// returns the height the service says it is at.
+func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string, t *tracker.Tracker) (uint32, error) {
+	batch := c.Batch
+	if batch == 0 {
+		batch = 2000
+	}
+	var claimed uint32
+	if b, err := get(ctx, client, base+"/height", 4096); err == nil {
+		var v struct {
+			Height uint32 `json:"height"`
+		}
+		if json.Unmarshal(b, &v) == nil {
+			claimed = v.Height
+		}
+	}
+	from := t.Tip().Height + 1
+	back := uint32(0)
+	for {
+		data, err := get(ctx, client, fmt.Sprintf("%s/headers?height=%d&count=%d", base, from, batch), maxBody)
+		if err != nil {
+			return claimed, err
+		}
+		if len(data) == 0 {
+			return claimed, nil
+		}
+		n, err := t.OfferAll(data, c.Name())
+		switch {
+		case err == nil:
+		case errors.Is(err, tracker.ErrOrphan) && n == 0:
+			// The service's chain leaves this one at or below the tip: ask
+			// from further back, twice as far each time.
+			if back == 0 {
+				back = 1
+			} else {
+				back *= 2
+			}
+			tip := t.Tip().Height
+			if back > tracker.DefaultWindow || back > tip {
+				return claimed, errDiverged
+			}
+			from = tip + 1 - back
+			continue
+		default:
+			return claimed, fmt.Errorf("a header was refused (%s)", tracker.Reason(err))
+		}
+		from += uint32(n) //nolint:gosec // at most a batch
+		if n < int(batch) {
+			return claimed, nil
+		}
+	}
+}
+
+// listen reads the service's tip stream and wakes the follower when it
+// names a header the tracker does not hold. It reconnects until ctx ends.
+func (c *Chaintracks) listen(ctx context.Context, base string, t *tracker.Tracker, wake chan<- struct{}) {
+	client := &http.Client{} // a stream has no deadline
+	if c.Client != nil {
+		cp := *c.Client
+		cp.Timeout = 0
+		client = &cp
+	}
+	for ctx.Err() == nil {
+		c.stream(ctx, client, base, t, wake)
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+func (c *Chaintracks) stream(ctx context.Context, client *http.Client, base string, t *tracker.Tracker, wake chan<- struct{}) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/tip/stream", nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 4096), 1<<16)
+	for sc.Scan() {
+		data, ok := strings.CutPrefix(sc.Text(), "data:")
+		if !ok {
+			continue
+		}
+		var v struct {
+			Hash string `json:"hash"`
+		}
+		if json.Unmarshal([]byte(strings.TrimSpace(data)), &v) != nil {
+			continue
+		}
+		hash, err := chain.ParseHash(v.Hash)
+		if err != nil {
+			continue
+		}
+		if _, held := t.ByHash(hash); !held {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
+		}
+	}
+}
+
+// Bulk reads a network's headers from static files: an index,
+// <Base>/<network>NetBlockHeaders.json, and the files it lists, each a run
+// of 80-byte headers from a first height. It is how a tracker with nothing
+// catches up in seconds. It runs once and returns.
+type Bulk struct {
+	// Label is the source's name. Empty is "bulk".
+	Label string
+	// Base is the folder's URL.
+	Base string
+	// Client makes the requests. Nil is a client with a 5 min timeout.
+	Client *http.Client
+}
+
+// Name is the source's label.
+func (b *Bulk) Name() string {
+	if b.Label != "" {
+		return b.Label
+	}
+	return "bulk"
+}
+
+// Run offers the tracker every listed header above its tip, and returns.
+func (b *Bulk) Run(ctx context.Context, t *tracker.Tracker) error {
+	err := b.run(ctx, t)
+	if ctx.Err() == nil {
+		t.Report(b.Name(), 0, err)
+	}
+	return err
+}
+
+func (b *Bulk) run(ctx context.Context, t *tracker.Tracker) error {
+	client := b.Client
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Minute}
+	}
+	base := strings.TrimRight(b.Base, "/")
+	raw, err := get(ctx, client, base+"/"+t.Params().Name+"NetBlockHeaders.json", 1<<20)
+	if err != nil {
+		return err
+	}
+	var index struct {
+		Files []struct {
+			FileName    string `json:"fileName"`
+			FirstHeight uint32 `json:"firstHeight"`
+			Count       uint32 `json:"count"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &index); err != nil {
+		return fmt.Errorf("the index: %w", err)
+	}
+	for _, f := range index.Files {
+		next := t.Tip().Height + 1
+		if f.Count == 0 || f.FirstHeight+f.Count <= next {
+			continue
+		}
+		if f.FirstHeight > next {
+			return fmt.Errorf("the index skips from height %d to %d", next, f.FirstHeight)
+		}
+		if strings.ContainsAny(f.FileName, "/\\?#") || f.FileName == "" {
+			return fmt.Errorf("the index names a file %q", f.FileName)
+		}
+		data, err := get(ctx, client, base+"/"+f.FileName, maxBody)
+		if err != nil {
+			return err
+		}
+		skip := int(next-f.FirstHeight) * chain.Size
+		if skip > len(data) {
+			return fmt.Errorf("%s is shorter than the index says", f.FileName)
+		}
+		if _, err := t.OfferAll(data[skip:len(data)/chain.Size*chain.Size], b.Name()); err != nil {
+			return fmt.Errorf("%s: a header was refused (%s)", f.FileName, tracker.Reason(err))
+		}
+		t.Report(b.Name(), f.FirstHeight+f.Count-1, nil)
+	}
+	return nil
+}

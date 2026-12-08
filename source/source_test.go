@@ -1,0 +1,183 @@
+package source
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lightwebinc/headerd/api"
+	"github.com/lightwebinc/headerd/chain"
+	"github.com/lightwebinc/headerd/internal/testchain"
+)
+
+func until(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out: %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestFollow: a tracker follows another's chaintracks routes: it catches
+// up, takes a new tip from the stream without waiting for its poll, and
+// follows a reorganization.
+func TestFollow(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := testchain.Grow(t, up, p.Genesis, 0, 25, 1)
+	srv := httptest.NewServer((&api.Server{Tracker: up}).Handler())
+	defer srv.Close()
+
+	down := testchain.Open(t, p)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	src := &Chaintracks{Label: "up", Base: srv.URL + "/chaintracks/v2", Poll: time.Hour, Batch: 10}
+	go func() { _ = src.Run(ctx, down) }()
+	until(t, "catch up", func() bool { return down.Tip().Hash == hs[24].Hash() })
+	until(t, "the source's claimed height", func() bool { return down.Stats().Sources["up"].Claimed == 25 })
+
+	// A new tip arrives by the stream: the poll is an hour away.
+	h26 := testchain.Grow(t, up, hs[24], 25, 1, 1)[0]
+	until(t, "the stream's tip", func() bool { return down.Tip().Hash == h26.Hash() })
+
+	// The service's chain changes from height 23; the follower asks from
+	// further back until the branch connects.
+	b := hs[22]
+	for i := uint32(0); i < 5; i++ {
+		b = testchain.Mine(t, b.Hash(), testchain.T0+(24+i)*600, testchain.Easy, 2)
+		if _, err := up.Offer(b, "other"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if up.Tip().Hash != b.Hash() || up.Tip().Height != 28 {
+		t.Fatal("the service did not reorganize")
+	}
+	until(t, "the reorganization", func() bool { return down.Tip().Hash == b.Hash() })
+	if st := down.Stats(); st.Reorgs != 1 || st.Sources["up"].Err != "" {
+		t.Fatalf("reorgs %d, source error %q", st.Reorgs, st.Sources["up"].Err)
+	}
+}
+
+// TestALiarIsCountedAndNeverStored: two sources of different kinds, one
+// lying. The lie is refused and counted against the liar, nothing of it is
+// stored, and the honest source brings the tracker to the tip.
+func TestALiarIsCountedAndNeverStored(t *testing.T) {
+	p := testchain.Params(t)
+	p.MinBits = testchain.Easy
+	honest := testchain.Open(t, p)
+	hs := testchain.Grow(t, honest, p.Genesis, 0, 12, 1)
+
+	// The liar serves the real chain to height 5, then a header that links
+	// and does not carry its work, then more on top of that.
+	target, _ := chain.Target(testchain.Easy)
+	forged := testchain.Mine(t, hs[4].Hash(), testchain.T0+6*600, testchain.Easy, 9)
+	for n := uint32(0); ; n++ {
+		binary.LittleEndian.PutUint32(forged[76:80], n)
+		if !chain.Meets(forged.Hash(), target) {
+			break
+		}
+	}
+	lies := [][]byte{}
+	for _, h := range hs[:5] {
+		lies = append(lies, h[:])
+	}
+	lies = append(lies, forged[:])
+	on := testchain.Mine(t, forged.Hash(), testchain.T0+7*600, testchain.Easy, 9)
+	lies = append(lies, on[:])
+	liar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/height"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"height": 900})
+		case strings.HasSuffix(r.URL.Path, "/headers"):
+			from, _ := strconv.Atoi(r.URL.Query().Get("height"))
+			for i := from - 1; i >= 0 && i < len(lies); i++ {
+				_, _ = w.Write(lies[i])
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer liar.Close()
+
+	// The honest source is a bulk folder: an index and one file.
+	var file []byte
+	file = append(file, p.Genesis[:]...)
+	for _, h := range hs {
+		file = append(file, h[:]...)
+	}
+	bulk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/labNetBlockHeaders.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []map[string]any{{"fileName": "lab_0.headers", "firstHeight": 0, "count": 13}}})
+		case "/lab_0.headers":
+			_, _ = w.Write(file)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer bulk.Close()
+
+	tr := testchain.Open(t, p)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = (&Chaintracks{Label: "liar", Base: liar.URL, Poll: 50 * time.Millisecond}).Run(ctx, tr) }()
+	until(t, "the lie is refused", func() bool { return tr.Stats().Sources["liar"].Refused["work"] >= 1 })
+	if tr.Tip().Height != 5 {
+		t.Fatalf("tip %d: the forged header or what follows it was stored", tr.Tip().Height)
+	}
+	if _, ok := tr.ByHash(forged.Hash()); ok {
+		t.Fatal("the forged header is held")
+	}
+	if err := (&Bulk{Base: bulk.URL}).Run(ctx, tr); err != nil {
+		t.Fatal(err)
+	}
+	if tr.Tip().Hash != hs[11].Hash() {
+		t.Fatalf("tip %d after the honest source", tr.Tip().Height)
+	}
+	st := tr.Stats()
+	if st.Sources["bulk"].Extended != 7 || st.Sources["bulk"].Err != "" {
+		t.Fatalf("bulk %+v", st.Sources["bulk"])
+	}
+	until(t, "the liar's error is shown", func() bool { return strings.Contains(tr.Stats().Sources["liar"].Err, "refused (work)") })
+	if l := tr.Stats().Sources["liar"]; l.Claimed != 900 || l.Extended != 5 {
+		t.Fatalf("liar %+v", l)
+	}
+
+	// Run again: nothing to do, nothing refused.
+	if err := (&Bulk{Base: bulk.URL}).Run(ctx, tr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBulkRefusesABadIndex(t *testing.T) {
+	p := testchain.Params(t)
+	for name, index := range map[string]any{
+		"a gap":         map[string]any{"files": []map[string]any{{"fileName": "a", "firstHeight": 10, "count": 5}}},
+		"a path":        map[string]any{"files": []map[string]any{{"fileName": "../a", "firstHeight": 0, "count": 5}}},
+		"a short file":  map[string]any{"files": []map[string]any{{"fileName": "empty", "firstHeight": 0, "count": 5}}},
+		"not an object": "x",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/labNetBlockHeaders.json" {
+				_ = json.NewEncoder(w).Encode(index)
+			}
+		}))
+		tr := testchain.Open(t, p)
+		if err := (&Bulk{Base: srv.URL}).Run(context.Background(), tr); err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		if tr.Stats().Sources["bulk"].Err == "" {
+			t.Fatalf("%s: the error is not shown", name)
+		}
+		srv.Close()
+	}
+}

@@ -1,0 +1,222 @@
+// Command headerd keeps a network's block headers and answers what the
+// root is at a height and what the tip is, for anything on the machine: an
+// overlay host, a wallet, a command. It does nothing else.
+//
+//	headerd -network main -dir /var/lib/headerd \
+//	    -source bulk=https://example.net/blockheaders \
+//	    -source chaintracks=https://example.net/chaintracks/v2
+//
+// It takes headers from the sources it is given, checks every one itself
+// (work, the difficulty rule, the release's checkpoint), keeps the chain
+// with the most work, and serves it on loopback. It holds no key, has no
+// accounts and writes no request log.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/lightwebinc/headerd/api"
+	"github.com/lightwebinc/headerd/chain"
+	"github.com/lightwebinc/headerd/source"
+	"github.com/lightwebinc/headerd/tracker"
+)
+
+// version is stamped at build time (-X main.version=...).
+var version = "dev"
+
+type sources []string
+
+func (s *sources) String() string     { return strings.Join(*s, ",") }
+func (s *sources) Set(v string) error { *s = append(*s, v); return nil }
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr, nil); err != nil {
+		fmt.Fprintln(os.Stderr, "headerd:", err)
+		os.Exit(1)
+	}
+}
+
+// run is the command. listening, when not nil, is told the address the
+// HTTP listener took (for a test that asks for port 0).
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening func(net.Addr)) error {
+	fs := flag.NewFlagSet("headerd", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var srcs sources
+	network := fs.String("network", "main", "the network: main, test, or the path of a private chain's profile (JSON)")
+	dir := fs.String("dir", "", "where the headers are kept; empty keeps them in memory only")
+	listen := fs.String("listen", "127.0.0.1:8090", "the address to serve on; empty serves no TCP address")
+	socket := fs.String("socket", "", "a Unix socket to serve on as well")
+	cors := fs.String("cors", "", "send this Access-Control-Allow-Origin (usually *), for a wallet in a browser")
+	showVersion := fs.Bool("version", false, "print the version and exit")
+	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another headerd is one)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if *showVersion {
+		_, _ = fmt.Fprintln(stdout, version)
+		return nil
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	params, err := profile(*network)
+	if err != nil {
+		return err
+	}
+	bulk, follow, err := parseSources(srcs)
+	if err != nil {
+		return err
+	}
+	if *listen == "" && *socket == "" {
+		return errors.New("nothing to serve on: give -listen or -socket")
+	}
+
+	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	t, err := tracker.New(tracker.Options{Params: params, Dir: *dir, Log: logger})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = t.Close() }()
+
+	// What this process trusts, said once, where an operator will see it.
+	trust := []any{"network", params.Name, "version", version, "height", t.Tip().Height}
+	if c := params.Checkpoint; c != nil {
+		trust = append(trust, "checkpoint_height", c.Height, "checkpoint_hash", c.Hash.String())
+	}
+	if params.MinWork != nil {
+		trust = append(trust, "minimum_work", fmt.Sprintf("%x", params.MinWork))
+	}
+	logger.Info("headerd trusts its release's checkpoint and minimum work, and that the chain with the most work among its sources is the chain", trust...)
+	if *dir == "" {
+		logger.Warn("no -dir: headers are kept in memory and fetched again at the next start")
+	}
+	if len(srcs) == 0 {
+		logger.Warn("no -source: this process serves what it holds and learns nothing new")
+	}
+
+	handler := (&api.Server{Tracker: t, CORS: *cors, Version: version}).Handler()
+	var listeners []net.Listener
+	if *listen != "" {
+		ln, err := net.Listen("tcp", *listen)
+		if err != nil {
+			return err
+		}
+		listeners = append(listeners, ln)
+		if listening != nil {
+			listening(ln.Addr())
+		}
+	}
+	if *socket != "" {
+		_ = os.Remove(*socket) // a socket a stopped process left
+		ln, err := net.Listen("unix", *socket)
+		if err != nil {
+			return err
+		}
+		listeners = append(listeners, ln)
+	}
+	var wg sync.WaitGroup
+	servers := make([]*http.Server, 0, len(listeners))
+	for _, ln := range listeners {
+		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		servers = append(servers, srv)
+		logger.Info("serving", "address", ln.Addr().String())
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				logger.Error("serving failed", "address", ln.Addr().String(), "err", err)
+			}
+		}()
+	}
+
+	// Bulk sources first, one after another, so a tracker with nothing
+	// catches up from files before it asks a service header by header.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for _, b := range bulk {
+			if err := b.Run(ctx, t); err != nil && ctx.Err() == nil {
+				logger.Warn("a bulk source failed", "source", b.Name(), "err", err)
+			}
+		}
+		if len(bulk) > 0 && ctx.Err() == nil {
+			logger.Info("bulk sources read", "height", t.Tip().Height, "ready", t.Ready())
+		}
+		for _, f := range follow {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_ = f.Run(ctx, t)
+			}()
+		}
+	}()
+
+	<-ctx.Done()
+	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, srv := range servers {
+		_ = srv.Shutdown(shut)
+		_ = srv.Close() // event streams do not end on their own
+	}
+	wg.Wait()
+	if *socket != "" {
+		_ = os.Remove(*socket)
+	}
+	return nil
+}
+
+func profile(network string) (*chain.Params, error) {
+	switch network {
+	case "main":
+		return chain.Mainnet(), nil
+	case "test":
+		return chain.Testnet(), nil
+	}
+	data, err := os.ReadFile(network) //nolint:gosec // the operator's file
+	if err != nil {
+		return nil, fmt.Errorf("-network is main, test, or a profile's path: %w", err)
+	}
+	return chain.Custom(data)
+}
+
+func parseSources(srcs []string) (bulk, follow []source.Source, err error) {
+	seen := map[string]int{}
+	for _, s := range srcs {
+		kind, url, ok := strings.Cut(s, "=")
+		if !ok || (!strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://")) {
+			return nil, nil, fmt.Errorf("-source %q: want kind=URL with an http or https URL", s)
+		}
+		seen[kind]++
+		label := kind
+		if seen[kind] > 1 {
+			label = fmt.Sprintf("%s-%d", kind, seen[kind])
+		}
+		switch kind {
+		case "bulk":
+			bulk = append(bulk, &source.Bulk{Label: label, Base: url})
+		case "chaintracks":
+			follow = append(follow, &source.Chaintracks{Label: label, Base: url})
+		default:
+			return nil, nil, fmt.Errorf("-source %q: the kinds are bulk and chaintracks", s)
+		}
+	}
+	return bulk, follow, nil
+}

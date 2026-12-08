@@ -249,20 +249,23 @@ func TestDiskIsNotTrusted(t *testing.T) {
 		t.Fatalf("file is %d bytes", st.Size())
 	}
 
-	// Another network's file is not this network's chain.
+	// One directory, one process.
+	if _, err := New(Options{Params: p, Dir: dir}); !errors.Is(err, ErrLocked) {
+		t.Fatalf("a second tracker on the directory: %v", err)
+	}
+
+	// Another network's file is not this network's chain, and is somebody's:
+	// the tracker refuses to start on it and leaves it as it is.
 	other := private(t)
 	other.Genesis = mine(t, chain.Hash{}, t0+1, easy, 7)
 	if err := again.Close(); err != nil {
 		t.Fatal(err)
 	}
-	fresh := open(t, other, dir)
-	if fresh.Tip().Height != 0 || fresh.Tip().Hash != other.Genesis.Hash() {
-		t.Fatal("another network's headers were kept")
+	if _, err := New(Options{Params: other, Dir: dir}); !errors.Is(err, ErrForeign) {
+		t.Fatalf("a tracker on another network's headers: %v", err)
 	}
-
-	// One directory, one process.
-	if _, err := New(Options{Params: other, Dir: dir}); !errors.Is(err, ErrLocked) {
-		t.Fatalf("a second tracker on the directory: %v", err)
+	if st, _ := os.Stat(file); st.Size() != 5*chain.Size {
+		t.Fatalf("another network's file was changed: %d bytes", st.Size())
 	}
 }
 
@@ -273,7 +276,7 @@ func TestCheckpoint(t *testing.T) {
 	_ = tr.Close()
 
 	p2 := *p
-	p2.Checkpoint = &chain.Checkpoint{Height: 4, Hash: a[3].Hash()}
+	p2.Checkpoints = []chain.Checkpoint{{Height: 4, Hash: a[3].Hash()}}
 	p2.MinWork = nil
 	tr2 := open(t, &p2, "")
 	for i, h := range a[:3] {
@@ -287,12 +290,14 @@ func TestCheckpoint(t *testing.T) {
 			t.Fatalf("answered below the checkpoint: %v", err)
 		}
 	}
-	// Another header at the checkpoint's height, and a branch below it.
+	// Another header at the checkpoint's height is refused. A branch below a
+	// checkpoint the chain has not passed is kept: which of the two is the
+	// chain is not known yet.
 	if _, err := tr2.Offer(mine(t, a[2].Hash(), t0+4*600, easy, 9), "liar"); !errors.Is(err, ErrCheckpoint) {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := tr2.Offer(mine(t, a[0].Hash(), t0+2*600, easy, 9), "liar"); !errors.Is(err, ErrCheckpoint) {
-		t.Fatalf("got %v", err)
+	if out, err := tr2.Offer(mine(t, a[0].Hash(), t0+2*600, easy, 9), "other"); err != nil || out != Branched {
+		t.Fatalf("a branch below a checkpoint not passed: %v %v", out, err)
 	}
 	for _, h := range a[3:] {
 		if _, err := tr2.Offer(h, "test"); err != nil {
@@ -302,11 +307,163 @@ func TestCheckpoint(t *testing.T) {
 	if !tr2.Ready() {
 		t.Fatal("not ready past the checkpoint")
 	}
+	if n := tr2.Stats().Branch; n != 0 {
+		t.Fatalf("%d branch headers from below the checkpoint are still kept", n)
+	}
 	if _, err := tr2.Offer(mine(t, a[1].Hash(), t0+3*600, easy, 9), "liar"); !errors.Is(err, ErrCheckpoint) {
 		t.Fatalf("a branch from below the checkpoint: %v", err)
 	}
 	if out, err := tr2.Offer(mine(t, a[4].Hash(), t0+6*600, easy, 9), "other"); err != nil || out != Branched {
 		t.Fatalf("a branch above the checkpoint: %v %v", out, err)
+	}
+}
+
+// TestCheckpointBeatsWork: a tracker that was fed another chain below a
+// checkpoint, with more work than the real one there, is not stuck on it.
+// The real chain is kept as a branch and becomes the chain when it reaches
+// the checkpoint, on disk as well.
+func TestCheckpointBeatsWork(t *testing.T) {
+	p := private(t)
+	src := open(t, p, "")
+	a := grow(t, src, p.Genesis, 0, 6, 1)
+
+	p2 := *p
+	p2.Checkpoints = []chain.Checkpoint{{Height: 3, Hash: a[2].Hash()}, {Height: 6, Hash: a[5].Hash()}}
+	dir := t.TempDir()
+	tr := open(t, &p2, dir)
+	for _, h := range a[:3] {
+		if _, err := tr.Offer(h, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A liar extends from the first checkpoint with harder headers: heights
+	// 4 and 5 carry more work than the real chain's, and it has no header
+	// for height 6.
+	l4 := mine(t, a[2].Hash(), t0+4*600, 0x2000ffff, 9)
+	l5 := mine(t, l4.Hash(), t0+5*600, 0x2000ffff, 9)
+	for _, h := range []chain.Header{l4, l5} {
+		if out, err := tr.Offer(h, "liar"); err != nil || out != Extended {
+			t.Fatalf("the liar's chain: %v %v", out, err)
+		}
+	}
+	if _, err := tr.Offer(mine(t, l5.Hash(), t0+6*600, 0x2000ffff, 9), "liar"); !errors.Is(err, ErrCheckpoint) {
+		t.Fatalf("the liar's header at the checkpoint's height: %v", err)
+	}
+	// A branch from below the checkpoint already passed stays refused.
+	if _, err := tr.Offer(mine(t, a[1].Hash(), t0+3*600, easy, 9), "liar"); !errors.Is(err, ErrCheckpoint) {
+		t.Fatalf("a branch from below a checkpoint passed: %v", err)
+	}
+	for _, h := range a[3:5] {
+		if out, err := tr.Offer(h, "test"); err != nil || out != Branched {
+			t.Fatalf("the real chain, with less work: %v %v", out, err)
+		}
+	}
+	if tr.Ready() || tr.Tip().Hash != l5.Hash() {
+		t.Fatal("the liar's chain should still be the tip, and nothing answered")
+	}
+	if out, err := tr.Offer(a[5], "test"); err != nil || out != Extended {
+		t.Fatalf("the real chain at the checkpoint: %v %v", out, err)
+	}
+	if !tr.Ready() || tr.Tip().Hash != a[5].Hash() || tr.Stats().Branch != 0 {
+		t.Fatalf("ready %v, tip %d, %d branch headers", tr.Ready(), tr.Tip().Height, tr.Stats().Branch)
+	}
+	if ok, _ := tr.Verify(l4.Root(), 4); ok {
+		t.Fatal("the liar's root verifies")
+	}
+	if err := tr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again := open(t, &p2, dir)
+	if !again.Ready() || again.Tip().Hash != a[5].Hash() {
+		t.Fatal("after a restart: not the real chain")
+	}
+}
+
+// TestMedianTime: a header timed at or before the median of the eleven
+// before it is refused.
+func TestMedianTime(t *testing.T) {
+	p := private(t)
+	tr := open(t, p, "")
+	a := grow(t, tr, p.Genesis, 0, 20, 1)
+	tip := a[19]
+	// The eleven before height 21 are heights 10..20; their median is 15's.
+	if _, err := tr.Offer(mine(t, tip.Hash(), t0+15*600, easy, 2), "liar"); !errors.Is(err, ErrTime) {
+		t.Fatalf("a header at the median: %v", err)
+	}
+	if out, err := tr.Offer(mine(t, tip.Hash(), t0+15*600+1, easy, 2), "test"); err != nil || out != Extended {
+		t.Fatalf("a header just after the median: %v %v", out, err)
+	}
+}
+
+// failLog is a log whose writes and reads fail when told to.
+type failLog struct {
+	memLog
+	fail bool
+}
+
+func (f *failLog) write(height uint32, data []byte) error {
+	if f.fail {
+		return errors.New("no space")
+	}
+	return f.memLog.write(height, data)
+}
+
+func (f *failLog) read(height uint32, buf []byte) error {
+	if f.fail {
+		return errors.New("input/output error")
+	}
+	return f.memLog.read(height, buf)
+}
+
+// TestStorageFailure: when storage fails the tracker stops taking and
+// answering, and says so; it never answers "no" for what it could not read.
+func TestStorageFailure(t *testing.T) {
+	p := private(t)
+	tr, err := New(Options{Params: p, Window: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tr.Close() }()
+	fl := &failLog{memLog: *tr.log.(*memLog)}
+	tr.log = fl
+	tr.now = func() time.Time { return time.Unix(t0+10_000_000, 0) }
+	a := grow(t, tr, p.Genesis, 0, 600, 1) // height 1 is on storage only
+	fl.fail = true
+	if _, ok := tr.ByHeight(1); ok {
+		t.Fatal("a header that could not be read was answered")
+	}
+	select {
+	case <-tr.Failed():
+	default:
+		t.Fatal("a failed read did not mark the tracker")
+	}
+	if tr.Ready() {
+		t.Fatal("ready after storage failed")
+	}
+	if _, err := tr.Verify(a[0].Root(), 1); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("verify after storage failed: %v", err)
+	}
+	if _, err := tr.Offer(mine(t, a[599].Hash(), t0+601*600, easy, 1), "test"); !errors.Is(err, ErrStorage) {
+		t.Fatalf("an offer after storage failed: %v", err)
+	}
+	if !tr.Stats().Failed {
+		t.Fatal("the state does not say storage failed")
+	}
+
+	// A write that fails does the same, and the header is not the tip.
+	tr2, err := New(Options{Params: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tr2.Close() }()
+	fl2 := &failLog{memLog: *tr2.log.(*memLog), fail: true}
+	tr2.log = fl2
+	tr2.now = tr.now
+	if _, err := tr2.Offer(a[0], "test"); !errors.Is(err, ErrStorage) {
+		t.Fatalf("an offer whose write fails: %v", err)
+	}
+	if tr2.Tip().Height != 0 || tr2.Ready() {
+		t.Fatal("a header that was not stored is the tip")
 	}
 }
 
@@ -386,7 +543,7 @@ func TestBulk(t *testing.T) {
 		if n == 0 {
 			data = data[chain.Size:] // genesis is the profile's
 		}
-		if _, err := tr.OfferAll(data, "bulk"); err != nil {
+		if _, _, err := tr.OfferAll(data, "bulk"); err != nil {
 			t.Fatalf("file %d: %v", n, err)
 		}
 	}
@@ -408,8 +565,9 @@ func TestBulk(t *testing.T) {
 		t.Fatalf("after a restart: tip %d", again.Tip().Height)
 	}
 	t.Logf("loaded and checked again in %s", time.Since(start))
-	in, ok := again.ByHash(p.Checkpoint.Hash)
-	if !ok || in.Height != p.Checkpoint.Height {
-		t.Fatal("the checkpoint is not found by its hash")
+	for _, c := range p.Checkpoints {
+		if in, ok := again.ByHash(c.Hash); !ok || in.Height != c.Height {
+			t.Fatalf("checkpoint %d is not found by its hash", c.Height)
+		}
 	}
 }

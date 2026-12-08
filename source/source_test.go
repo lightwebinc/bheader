@@ -181,3 +181,79 @@ func TestBulkRefusesABadIndex(t *testing.T) {
 		srv.Close()
 	}
 }
+
+// TestFollowerLeavesAnotherChain: a tracker that was fed another chain
+// below a checkpoint, and holds more of it than the real one, is brought
+// back by an honest service: the follower asks from further back until the
+// real chain connects, and the tracker takes it at the checkpoint.
+func TestFollowerLeavesAnotherChain(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := testchain.Grow(t, up, p.Genesis, 0, 12, 1)
+	srv := httptest.NewServer((&api.Server{Tracker: up}).Handler())
+	defer srv.Close()
+
+	p2 := *p
+	p2.Checkpoints = []chain.Checkpoint{{Height: 10, Hash: hs[9].Hash()}}
+	down := testchain.Open(t, &p2)
+	for _, h := range hs[:4] {
+		if _, err := down.Offer(h, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := hs[3]
+	for i := uint32(5); i <= 8; i++ {
+		l = testchain.Mine(t, l.Hash(), testchain.T0+i*600, testchain.Easy, 9)
+		if _, err := down.Offer(l, "liar"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if down.Tip().Height != 8 || down.Ready() {
+		t.Fatal("the tracker should hold the other chain, below the checkpoint")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = (&Chaintracks{Label: "up", Base: srv.URL + "/chaintracks/v2", Poll: time.Hour, Batch: 3}).Run(ctx, down)
+	}()
+	until(t, "the real chain", func() bool { return down.Ready() && down.Tip().Hash == hs[11].Hash() })
+	if _, held := down.ByHash(l.Hash()); held {
+		t.Fatal("the other chain is still answered")
+	}
+}
+
+// TestAServiceWithNothingNewEnds: a service that answers every request with
+// headers the tracker holds is asked a bounded number of times.
+func TestAServiceWithNothingNewEnds(t *testing.T) {
+	p := testchain.Params(t)
+	tr := testchain.Open(t, p)
+	hs := testchain.Grow(t, tr, p.Genesis, 0, 3, 1)
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/headers") {
+			http.NotFound(w, r)
+			return
+		}
+		asked++
+		for _, h := range hs {
+			_, _ = w.Write(h[:])
+		}
+	}))
+	defer srv.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := (&Chaintracks{Batch: 3}).sync(context.Background(), srv.Client(), srv.URL, tr)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the follower did not stop asking")
+	}
+	if asked != 1 {
+		t.Fatalf("asked %d times", asked)
+	}
+}

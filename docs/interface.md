@@ -9,7 +9,7 @@ Two statuses mean different things everywhere:
 | Status | Meaning |
 | --- | --- |
 | `404` | the chain has no such header or height |
-| `503` with `Retry-After` | `headerd` has not passed its checkpoint and cannot say yet |
+| `503` with `Retry-After` | `headerd` cannot say: it has not passed its last checkpoint yet, or its storage failed |
 
 ## Native: `/v1`
 
@@ -33,8 +33,13 @@ first). An idle stream is sent a comment every 15 seconds. A listener that
 falls behind loses the oldest events, never the newest.
 
 `/v1/sources` is for an operator: the network, whether the tracker is ready,
-the tip, the cumulative work, the checkpoint, and for each source what it
-offered, what was refused and why, the height it claims, and its last error.
+the tip, the cumulative work, the last checkpoint, how many checkpoints the
+release has and how many the chain has passed, whether storage failed, and
+for each source what it offered, what was refused and why, the height it
+claims, and its last error.
+
+At most 256 event streams are served at once; one more is answered `503`. A
+listener that does not read for ten seconds is disconnected.
 
 ## chaintracks v2
 
@@ -77,8 +82,8 @@ What a wallet's "ChainTracks URL" setting calls. Every answer is
 
 | Route | Answer |
 | --- | --- |
-| `/healthz` | `{"network", "ready", "height", "version"}`, always 200 while the process serves |
-| `/readyz` | 200 once the chain has passed the checkpoint, else 503 |
+| `/healthz` | `{"network", "ready", "height", "version", "storage_failed"}`, always 200 while the process serves |
+| `/readyz` | 200 once the chain has passed the last checkpoint, else 503 |
 | `/metrics` | Prometheus text: [operations.md](operations.md#metrics) |
 
 ## What is frozen

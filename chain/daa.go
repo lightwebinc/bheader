@@ -48,7 +48,7 @@ func suitable(at func(uint32) Ancestor, h uint32) Ancestor {
 // DAAContext.
 func (p *Params) NextBits(at func(uint32) Ancestor, height uint32, t uint32) uint32 {
 	prev := height - 1
-	if p.MinDifficultyGap != 0 && t > at(prev).Time+p.MinDifficultyGap {
+	if p.MinDifficultyGap != 0 && uint64(t) > uint64(at(prev).Time)+uint64(p.MinDifficultyGap) {
 		return p.PowLimit
 	}
 	last := suitable(at, prev)
@@ -74,4 +74,25 @@ func (p *Params) NextBits(at func(uint32) Ancestor, height uint32, t uint32) uin
 		return p.PowLimit
 	}
 	return Compact(target)
+}
+
+// MedianSpan is how many headers before a header its time is held to.
+const MedianSpan = 11
+
+// MedianTime is the median of the times of the headers before height, up to
+// MedianSpan of them, on the chain at answers for. A header's time must be
+// later than it. The caller makes sure height is above 0.
+func MedianTime(at func(uint32) Ancestor, height uint32) uint32 {
+	var times [MedianSpan]uint32
+	n := 0
+	for h := height; h > 0 && n < MedianSpan; h-- {
+		v := at(h - 1).Time
+		i := n
+		for ; i > 0 && times[i-1] > v; i-- {
+			times[i] = times[i-1]
+		}
+		times[i] = v
+		n++
+	}
+	return times[n/2]
 }

@@ -84,7 +84,7 @@ func (c *Chaintracks) Name() string {
 }
 
 // errDiverged is a service whose chain leaves the tracker's further back
-// than the tracker follows.
+// than the tracker follows, or shares nothing with it.
 var errDiverged = errors.New("the service's chain leaves this one too far back to follow")
 
 // Run follows the service until ctx ends.
@@ -136,6 +136,7 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 	from := t.Tip().Height + 1
 	back := uint32(0)
 	for {
+		tip := t.Tip().Height
 		data, err := get(ctx, client, fmt.Sprintf("%s/headers?height=%d&count=%d", base, from, batch), maxBody)
 		if err != nil {
 			return claimed, err
@@ -143,28 +144,36 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 		if len(data) == 0 {
 			return claimed, nil
 		}
-		n, err := t.OfferAll(data, c.Name())
+		n, fresh, err := t.OfferAll(data, c.Name())
 		switch {
 		case err == nil:
 		case errors.Is(err, tracker.ErrOrphan) && n == 0:
 			// The service's chain leaves this one at or below the tip: ask
-			// from further back, twice as far each time.
-			if back == 0 {
-				back = 1
-			} else {
-				back *= 2
-			}
-			tip := t.Tip().Height
-			if back > tracker.DefaultWindow || back > tip {
+			// from further back, twice as far each time. A tracker past its
+			// checkpoints follows a branch inside its window only; one that
+			// is not may have been fed another chain, and goes back as far
+			// as it holds.
+			if back >= tip || (t.Ready() && back >= tracker.DefaultWindow) {
 				return claimed, errDiverged
+			}
+			back = max(1, 2*back)
+			if back > tip {
+				back = tip
 			}
 			from = tip + 1 - back
 			continue
 		default:
 			return claimed, fmt.Errorf("a header was refused (%s)", tracker.Reason(err))
 		}
+		// Below the tracker's tip an answer may be all headers it holds
+		// (after asking from further back). Above it, an answer with
+		// nothing new is a service with nothing to give: asking on would
+		// never end.
+		if fresh == 0 && from > tip {
+			return claimed, nil
+		}
 		from += uint32(n) //nolint:gosec // at most a batch
-		if n < int(batch) {
+		if claimed != 0 && from > claimed {
 			return claimed, nil
 		}
 	}
@@ -297,7 +306,7 @@ func (b *Bulk) run(ctx context.Context, t *tracker.Tracker) error {
 		if skip > len(data) {
 			return fmt.Errorf("%s is shorter than the index says", f.FileName)
 		}
-		if _, err := t.OfferAll(data[skip:len(data)/chain.Size*chain.Size], b.Name()); err != nil {
+		if _, _, err := t.OfferAll(data[skip:len(data)/chain.Size*chain.Size], b.Name()); err != nil {
 			return fmt.Errorf("%s: a header was refused (%s)", f.FileName, tracker.Reason(err))
 		}
 		t.Report(b.Name(), f.FirstHeight+f.Count-1, nil)

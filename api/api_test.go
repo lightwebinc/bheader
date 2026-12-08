@@ -204,7 +204,7 @@ func TestNotReady(t *testing.T) {
 	full := testchain.Open(t, p)
 	hs := testchain.Grow(t, full, p.Genesis, 0, 4, 1)
 	p2 := *p
-	p2.Checkpoint = &chain.Checkpoint{Height: 3, Hash: hs[2].Hash()}
+	p2.Checkpoints = []chain.Checkpoint{{Height: 3, Hash: hs[2].Hash()}}
 	tr := testchain.Open(t, &p2)
 	if _, err := tr.Offer(hs[0], "test"); err != nil {
 		t.Fatal(err)
@@ -340,4 +340,19 @@ func TestStreams(t *testing.T) {
 		t.Fatalf("a second reorg event %v", v)
 	default:
 	}
+}
+
+// TestStreamLimit: one more event stream than is served is answered 503.
+func TestStreamLimit(t *testing.T) {
+	p := testchain.Params(t)
+	tr := testchain.Open(t, p)
+	srv := httptest.NewServer((&Server{Tracker: tr, MaxStreams: 1}).Handler())
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	first := make(chan map[string]any, 1)
+	go events(ctx, t, srv.URL+"/v1/tip/stream", first)
+	next(t, first) // the first stream is open: it sent the tip
+	getJSON(t, srv.URL+"/v1/tip/stream", http.StatusServiceUnavailable)
+	getJSON(t, srv.URL+"/v1/tip", http.StatusOK)
 }

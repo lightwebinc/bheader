@@ -5,7 +5,7 @@
 // A source only proposes. Nothing is stored that does not pass every check
 // (Offer), so a source that lies can delay the tracker and can never make
 // it hold a header without the work. What the tracker trusts is in its
-// profile (chain.Params): the genesis header, the checkpoint and the
+// profile (chain.Params): the genesis header, the checkpoints and the
 // minimum work a release was built with.
 package tracker
 
@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"math/big"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lightwebinc/headerd/chain"
@@ -34,14 +35,28 @@ var (
 	ErrRule = errors.New("tracker: the header's target is not the one the difficulty rule gives")
 	// ErrFloor is a header easier than the profile's floor.
 	ErrFloor = errors.New("tracker: the header's target is easier than the profile's floor")
-	// ErrCheckpoint is a header that contradicts the profile's checkpoint:
-	// another header at its height, or a branch from below it.
-	ErrCheckpoint = errors.New("tracker: the header contradicts the checkpoint")
+	// ErrCheckpoint is a header that contradicts one of the profile's
+	// checkpoints: another header at its height, or a branch from below
+	// one the chain has passed.
+	ErrCheckpoint = errors.New("tracker: the header contradicts a checkpoint")
+	// ErrTime is a header whose time is not after the median of the eleven
+	// before it.
+	ErrTime = errors.New("tracker: the header's time is not after the median of the eleven before it")
 	// ErrFuture is a header timed more than two hours ahead of this clock.
 	ErrFuture = errors.New("tracker: the header's time is more than two hours ahead")
 	// ErrDeep is a branch that leaves the chain further back than the
 	// tracker keeps what it needs to check it.
 	ErrDeep = errors.New("tracker: the branch leaves the chain too far back to check")
+	// ErrFull is a branch header offered while as many are kept as the
+	// tracker keeps.
+	ErrFull = errors.New("tracker: as many branch headers are kept as the tracker keeps")
+	// ErrStorage is a tracker whose storage failed. It takes and answers
+	// nothing more: the process is to be started again, which reads and
+	// checks what is on disk.
+	ErrStorage = errors.New("tracker: storage failed")
+	// ErrForeign is a directory whose headers begin at another network's
+	// genesis.
+	ErrForeign = errors.New("tracker: the headers kept belong to another network")
 )
 
 var reasons = []struct {
@@ -49,7 +64,8 @@ var reasons = []struct {
 	s   string
 }{
 	{ErrOrphan, "orphan"}, {ErrWork, "work"}, {ErrRule, "rule"}, {ErrFloor, "floor"},
-	{ErrCheckpoint, "checkpoint"}, {ErrFuture, "future"}, {ErrDeep, "deep"},
+	{ErrCheckpoint, "checkpoint"}, {ErrTime, "time"}, {ErrFuture, "future"}, {ErrDeep, "deep"},
+	{ErrFull, "full"}, {ErrStorage, "storage"},
 }
 
 // Reasons are the labels a refusal is counted by.
@@ -85,8 +101,15 @@ const (
 )
 
 // DefaultWindow is how many headers behind the tip a branch may leave the
-// chain and still be checked and followed.
+// chain and still be checked and followed, once the chain has passed its
+// last checkpoint. Before that a branch may leave anywhere above the last
+// checkpoint passed.
 const DefaultWindow = 4096
+
+// MaxBranch is how many headers are kept on branches. It is more than lie
+// between two checkpoints of the compiled profiles, so a tracker that was
+// fed another chain can always hold the branch that leads to the next one.
+const MaxBranch = 1 << 17
 
 // maxFuture is how far ahead of this clock a header's time may be.
 const maxFuture = 2 * time.Hour
@@ -174,6 +197,11 @@ type Tracker struct {
 	reorgs uint64
 	floor  *big.Int
 	limit  *big.Int
+	marks  map[uint32]chain.Hash // the profile's checkpoints by height
+	passed int                   // how many of them the best chain holds
+
+	failed  atomic.Bool
+	failure chan struct{} // closed when storage fails
 
 	subs    map[chan Event]struct{}
 	sources map[string]*SourceStats
@@ -194,6 +222,13 @@ func New(o Options) (*Tracker, error) {
 		p: o.Params, window: o.Window, now: o.Now, logger: o.Log, limit: limit,
 		index: map[uint64]uint32{}, clash: map[chain.Hash]uint32{}, side: map[chain.Hash]*node{},
 		subs: map[chan Event]struct{}{}, sources: map[string]*SourceStats{},
+		marks: map[uint32]chain.Hash{}, failure: make(chan struct{}),
+	}
+	for i, c := range o.Params.Checkpoints {
+		if c.Height == 0 || (i > 0 && c.Height <= o.Params.Checkpoints[i-1].Height) {
+			return nil, errors.New("tracker: the network's checkpoints are not in order of height")
+		}
+		t.marks[c.Height] = c.Hash
 	}
 	if t.window == 0 {
 		t.window = DefaultWindow
@@ -227,23 +262,20 @@ func (t *Tracker) load() error {
 		return err
 	}
 	g := t.p.Genesis
-	if len(data) < chain.Size || chain.Header(data[:chain.Size]) != g {
-		if len(data) > 0 {
-			t.logger.Warn("the headers kept do not start at this network's genesis; starting again")
-		}
-		target, err := chain.Target(g.Bits())
-		if err != nil {
-			return fmt.Errorf("tracker: genesis: %w", err)
-		}
+	target, err := chain.Target(g.Bits())
+	if err != nil {
+		return fmt.Errorf("tracker: genesis: %w", err)
+	}
+	if len(data) < chain.Size {
 		if err := t.log.write(0, g[:]); err != nil {
 			return err
 		}
 		t.push(rec{h: g, hash: g.Hash(), work: chain.Work(target)})
 		return nil
 	}
-	target, err := chain.Target(g.Bits())
-	if err != nil {
-		return fmt.Errorf("tracker: genesis: %w", err)
+	if chain.Header(data[:chain.Size]) != g {
+		// Another network's headers are somebody's: they are not replaced.
+		return fmt.Errorf("%w: they do not begin at the genesis of %q; give this network a directory of its own", ErrForeign, t.p.Name)
 	}
 	t.push(rec{h: g, hash: g.Hash(), work: chain.Work(target)})
 	for off := chain.Size; off < len(data); off += chain.Size {
@@ -283,14 +315,58 @@ func (t *Tracker) Params() *chain.Params { return t.p }
 func (t *Tracker) push(r rec) {
 	t.recent = append(t.recent, r)
 	t.addIndex(r.hash, t.count)
+	if _, ok := t.marks[t.count]; ok {
+		// check held it to the checkpoint's hash. What is kept from below it
+		// can never be the chain now.
+		t.passed++
+		for hash, n := range t.side {
+			if n.height <= t.count {
+				delete(t.side, hash)
+			}
+		}
+	}
 	t.count++
-	// Keep what a branch inside the window needs to be checked, and no more.
+	// Keep what a branch that may still be followed needs to be checked, and
+	// no more: the window, or everything above the last checkpoint passed
+	// while there are checkpoints ahead.
 	if keep := int(t.window) + chain.DAAContext + 1; len(t.recent) > 2*keep {
 		drop := len(t.recent) - keep
-		t.recent = append([]rec(nil), t.recent[drop:]...)
-		t.base += uint32(drop) //nolint:gosec // bounded by the chain's length
+		if !t.synced() {
+			if most := int(t.held()) - chain.DAAContext - 1 - int(t.base); drop > most {
+				drop = most
+			}
+		}
+		if drop > 0 {
+			t.recent = append([]rec(nil), t.recent[drop:]...)
+			t.base += uint32(drop) //nolint:gosec // bounded by the chain's length
+		}
 	}
 }
+
+// synced reports whether the best chain has passed the last checkpoint.
+func (t *Tracker) synced() bool { return t.passed == len(t.p.Checkpoints) }
+
+// held is the height of the last checkpoint the best chain has passed: 0,
+// the genesis header, before the first.
+func (t *Tracker) held() uint32 {
+	if t.passed == 0 {
+		return 0
+	}
+	return t.p.Checkpoints[t.passed-1].Height
+}
+
+// fail records that storage failed. The tracker takes and answers nothing
+// more; Failed tells whoever runs it.
+func (t *Tracker) fail(err error) {
+	if t.failed.CompareAndSwap(false, true) {
+		t.logger.Error("storage failed: nothing more is taken or answered until the process is started again", "err", err)
+		close(t.failure)
+	}
+}
+
+// Failed is closed when the tracker's storage fails. The tracker then
+// refuses every header (ErrStorage) and is not Ready: start it again.
+func (t *Tracker) Failed() <-chan struct{} { return t.failure }
 
 func key(h chain.Hash) uint64 { return binary.LittleEndian.Uint64(h[:8]) }
 
@@ -301,6 +377,7 @@ func (t *Tracker) hashAt(height uint32) (chain.Hash, bool) {
 	}
 	var h chain.Header
 	if err := t.log.read(height, h[:]); err != nil {
+		t.fail(err)
 		return chain.Hash{}, false
 	}
 	return h.Hash(), true
@@ -363,8 +440,11 @@ func (t *Tracker) check(h *chain.Header, hash chain.Hash, height uint32, at func
 			return nil, fmt.Errorf("%w: %08x, the rule gives %08x", ErrRule, h.Bits(), want)
 		}
 	}
-	if c := t.p.Checkpoint; c != nil && c.Height == height && c.Hash != hash {
+	if want, ok := t.marks[height]; ok && want != hash {
 		return nil, ErrCheckpoint
+	}
+	if height > 0 && h.Time() <= chain.MedianTime(at, height) {
+		return nil, ErrTime
 	}
 	if live && time.Unix(int64(h.Time()), 0).After(t.now().Add(maxFuture)) {
 		return nil, ErrFuture
@@ -389,22 +469,29 @@ func (t *Tracker) Offer(h chain.Header, src string) (Outcome, error) {
 }
 
 // OfferAll offers a run of headers, 80 bytes each, in order, and stops at
-// the first one refused. It returns how many it took (stored or known).
-func (t *Tracker) OfferAll(data []byte, src string) (int, error) {
+// the first one refused. It returns how many it took, and how many of
+// those it did not hold before.
+func (t *Tracker) OfferAll(data []byte, src string) (taken, fresh int, err error) {
 	if len(data)%chain.Size != 0 {
-		return 0, errors.New("tracker: headers are 80 bytes each")
+		return 0, 0, errors.New("tracker: headers are 80 bytes each")
 	}
-	n := 0
 	for off := 0; off < len(data); off += chain.Size {
-		if _, err := t.Offer(chain.Header(data[off:off+chain.Size]), src); err != nil {
-			return n, err
+		out, err := t.Offer(chain.Header(data[off:off+chain.Size]), src)
+		if err != nil {
+			return taken, fresh, err
 		}
-		n++
+		taken++
+		if out != Known {
+			fresh++
+		}
 	}
-	return n, nil
+	return taken, fresh, nil
 }
 
 func (t *Tracker) offer(h *chain.Header, hash chain.Hash) (Outcome, *Event, error) {
+	if t.failed.Load() {
+		return 0, nil, ErrStorage
+	}
 	if _, ok := t.find(hash); ok {
 		return Known, nil, nil
 	}
@@ -419,10 +506,11 @@ func (t *Tracker) offer(h *chain.Header, hash chain.Hash) (Outcome, *Event, erro
 			return 0, nil, err
 		}
 		if err := t.log.write(t.count, h[:]); err != nil {
-			return 0, nil, fmt.Errorf("tracker: storing: %w", err)
+			t.fail(err)
+			return 0, nil, fmt.Errorf("%w: %w", ErrStorage, err)
 		}
 		t.push(rec{h: *h, hash: hash, work: new(big.Int).Add(tip.work, work)})
-		if t.count%64 == 0 {
+		if t.count%64 == 0 && t.synced() {
 			t.prune()
 		}
 		return Extended, &Event{Tip: t.tipInfo()}, nil
@@ -442,6 +530,9 @@ func (t *Tracker) offer(h *chain.Header, hash chain.Hash) (Outcome, *Event, erro
 	}
 	fork, ok := t.find(at)
 	if !ok {
+		if t.failed.Load() {
+			return 0, nil, ErrStorage
+		}
 		if len(path) > 0 {
 			return 0, nil, ErrDeep // its branch's own start was let go
 		}
@@ -450,15 +541,20 @@ func (t *Tracker) offer(h *chain.Header, hash chain.Hash) (Outcome, *Event, erro
 	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
 		path[i], path[j] = path[j], path[i]
 	}
-	tipH := t.count - 1
-	if c := t.p.Checkpoint; c != nil && (tipH < c.Height || fork < c.Height) {
-		// Below the checkpoint the chain is only ever extended.
+	if fork < t.held() {
+		// Nothing at or below a checkpoint the chain has passed is replaced.
 		return 0, nil, ErrCheckpoint
 	}
-	if tipH-fork > t.window || (t.base > 0 && fork+1 < t.base+chain.DAAContext) {
+	// Past the last checkpoint a branch is followed inside the window. With
+	// checkpoints ahead it is followed from anywhere above the last one
+	// passed: what this chain holds there is not known to be the chain yet.
+	if (t.synced() && t.count-1-fork > t.window) || (t.base > 0 && fork+1 < t.base+chain.DAAContext) {
 		return 0, nil, ErrDeep
 	}
-	height := fork + 1 + uint32(len(path)) //nolint:gosec // bounded by the window
+	if len(t.side) >= MaxBranch {
+		return 0, nil, ErrFull
+	}
+	height := fork + 1 + uint32(len(path)) //nolint:gosec // bounded by MaxBranch
 	parentWork := t.recent[fork-t.base].work
 	if len(path) > 0 {
 		parentWork = path[len(path)-1].work
@@ -475,7 +571,11 @@ func (t *Tracker) offer(h *chain.Header, hash chain.Hash) (Outcome, *Event, erro
 	}
 	n := &node{rec: rec{h: *h, hash: hash, work: new(big.Int).Add(parentWork, work)}, height: height}
 	t.side[hash] = n
-	if n.work.Cmp(tip.work) <= 0 {
+	// The branch becomes the chain when it carries more work, or when it
+	// reaches a checkpoint: check held this header to the checkpoint's hash,
+	// and the best chain, which has no header at that height or it would be
+	// this one, cannot be the chain however much work it shows.
+	if _, mark := t.marks[height]; !mark && n.work.Cmp(tip.work) <= 0 {
 		return Branched, nil, nil
 	}
 	ev, err := t.reorg(append(path, n), fork)
@@ -494,12 +594,16 @@ func (t *Tracker) reorg(branch []*node, fork uint32) (*Event, error) {
 		data = append(data, n.h[:]...)
 	}
 	if err := t.log.write(fork+1, data); err != nil {
-		return nil, fmt.Errorf("tracker: storing: %w", err)
+		// The file may hold neither chain whole now: nothing more is taken
+		// or answered from it.
+		t.fail(err)
+		return nil, fmt.Errorf("%w: %w", ErrStorage, err)
 	}
 	old := append([]rec(nil), t.recent[fork+1-t.base:]...)
-	ev := &Reorg{Ancestor: t.info(fork)}
+	ancestor, _ := t.info(fork)
+	ev := &Reorg{Ancestor: ancestor}
 	for i, r := range old {
-		height := fork + 1 + uint32(i) //nolint:gosec // bounded by the window
+		height := fork + 1 + uint32(i) //nolint:gosec // bounded by what is kept in memory
 		t.dropIndex(r.hash, height)
 		t.side[r.hash] = &node{rec: r, height: height}
 		ev.Orphaned = append(ev.Orphaned, r.hash)
@@ -516,7 +620,9 @@ func (t *Tracker) reorg(branch []*node, fork uint32) (*Event, error) {
 	return &Event{Tip: ev.Tip, Reorg: ev}, nil
 }
 
-// prune lets go of branch headers too far behind the tip to matter.
+// prune lets go of branch headers too far behind the tip to matter. It is
+// for a chain past its last checkpoint: before that a branch is kept until
+// the chain passes the next one (push).
 func (t *Tracker) prune() {
 	tipH := t.count - 1
 	for hash, n := range t.side {
@@ -526,19 +632,26 @@ func (t *Tracker) prune() {
 	}
 }
 
-func (t *Tracker) info(height uint32) Info {
+// info is the best chain's header at height, which is below t.count. False
+// is a header that could not be read: storage failed.
+func (t *Tracker) info(height uint32) (Info, bool) {
 	if height >= t.base {
 		r := t.recent[height-t.base]
-		return Info{Height: height, Hash: r.hash, Header: r.h}
+		return Info{Height: height, Hash: r.hash, Header: r.h}, true
 	}
 	var h chain.Header
 	if err := t.log.read(height, h[:]); err != nil {
-		return Info{Height: height}
+		t.fail(err)
+		return Info{}, false
 	}
-	return Info{Height: height, Hash: h.Hash(), Header: h}
+	return Info{Height: height, Hash: h.Hash(), Header: h}, true
 }
 
-func (t *Tracker) tipInfo() Info { return t.info(t.count - 1) }
+// tipInfo is the tip, which is always in memory.
+func (t *Tracker) tipInfo() Info {
+	in, _ := t.info(t.count - 1)
+	return in
+}
 
 func (t *Tracker) note(src string, out Outcome, err error) {
 	s := t.sources[src]
@@ -615,9 +728,10 @@ func (t *Tracker) Subscribe() (<-chan Event, func()) {
 	}
 }
 
-// Ready reports whether the chain has passed the profile's checkpoint and
-// carries its minimum work. Until then nothing it answers should be relied
-// on, and a server says so instead of answering.
+// Ready reports whether the chain has passed the profile's last checkpoint
+// and carries its minimum work, and storage has not failed. Otherwise
+// nothing it answers should be relied on, and a server says so instead of
+// answering.
 func (t *Tracker) Ready() bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -625,7 +739,7 @@ func (t *Tracker) Ready() bool {
 }
 
 func (t *Tracker) ready() bool {
-	if c := t.p.Checkpoint; c != nil && t.count-1 < c.Height {
+	if t.failed.Load() || !t.synced() {
 		return false
 	}
 	if t.p.MinWork != nil && t.recent[len(t.recent)-1].work.Cmp(t.p.MinWork) < 0 {
@@ -648,18 +762,20 @@ func (t *Tracker) Work() *big.Int {
 	return new(big.Int).Set(t.recent[len(t.recent)-1].work)
 }
 
-// ByHeight is the best chain's header at height.
+// ByHeight is the best chain's header at height. False from a tracker that
+// is Ready means the chain has none; from one that is not, nothing.
 func (t *Tracker) ByHeight(height uint32) (Info, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if height >= t.count {
 		return Info{}, false
 	}
-	return t.info(height), true
+	return t.info(height)
 }
 
 // ByHash is the best chain's header with hash. A header on a branch is not
-// found: nothing should be verified against it.
+// found: nothing should be verified against it. False from a tracker that
+// is Ready means the chain has none; from one that is not, nothing.
 func (t *Tracker) ByHash(hash chain.Hash) (Info, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -667,7 +783,7 @@ func (t *Tracker) ByHash(hash chain.Hash) (Info, bool) {
 	if !ok {
 		return Info{}, false
 	}
-	return t.info(h), true
+	return t.info(h)
 }
 
 // Headers returns up to count headers of the best chain from height on, 80
@@ -683,13 +799,15 @@ func (t *Tracker) Headers(height, count uint32) []byte {
 	}
 	buf := make([]byte, int(count)*chain.Size)
 	if err := t.log.read(height, buf); err != nil {
+		t.fail(err)
 		return nil
 	}
 	return buf
 }
 
-// ErrNotReady is a tracker that has not passed its checkpoint yet.
-var ErrNotReady = errors.New("tracker: the chain has not reached the checkpoint yet")
+// ErrNotReady is a tracker that cannot say: it has not passed its last
+// checkpoint yet, or its storage failed.
+var ErrNotReady = errors.New("tracker: the chain has not reached the last checkpoint yet, or storage failed")
 
 // Verify reports whether root is the merkle root of the best chain's
 // header at height. False with a nil error is "no": the height is not
@@ -703,7 +821,11 @@ func (t *Tracker) Verify(root chain.Hash, height uint32) (bool, error) {
 	if height >= t.count {
 		return false, nil
 	}
-	h := t.info(height).Header
+	in, ok := t.info(height)
+	if !ok {
+		return false, ErrNotReady
+	}
+	h := in.Header
 	return h.Root() == root, nil
 }
 
@@ -715,6 +837,10 @@ type Stats struct {
 	Work    *big.Int
 	Reorgs  uint64
 	Branch  int // headers kept on branches
+	// Passed is how many of the profile's checkpoints the chain holds.
+	Passed int
+	// Failed is set when storage failed.
+	Failed  bool
 	Sources map[string]SourceStats
 }
 
@@ -724,6 +850,7 @@ func (t *Tracker) Stats() Stats {
 	defer t.mu.RUnlock()
 	s := Stats{
 		Network: t.p.Name, Ready: t.ready(), Tip: t.tipInfo(), Reorgs: t.reorgs, Branch: len(t.side),
+		Passed: t.passed, Failed: t.failed.Load(),
 		Work: new(big.Int).Set(t.recent[len(t.recent)-1].work), Sources: map[string]SourceStats{},
 	}
 	for name, src := range t.sources {

@@ -42,6 +42,10 @@ http.ListenAndServe("127.0.0.1:8090", (&api.Server{Tracker: t}).Handler())
 less work) or `Known`. An error is a refusal, and `tracker.Reason` gives its
 label; the header is not stored and may be offered again.
 
+`Failed` returns a channel that is closed when storage fails. The tracker
+then refuses every header and is not ready; a program that embeds it stops
+and opens it again, as the daemon does.
+
 `Subscribe` returns a channel of new tips; an event carries a `Reorg` when
 the change removed headers from the best chain. `Stats` is what the daemon
 serves at `/v1/sources`. `Report` lets a source of your own state the height

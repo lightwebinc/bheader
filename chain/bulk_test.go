@@ -26,7 +26,7 @@ func TestBulk(t *testing.T) {
 	var prev Hash
 	work := new(big.Int)
 	height := uint32(0)
-	ruled, eased := 0, 0
+	ruled, eased, next := 0, 0, 0
 	for n := 0; ; n++ {
 		data, err := os.ReadFile(filepath.Join(dir, fmt.Sprintf("%s_%d.headers", prefix, n)))
 		if err != nil {
@@ -61,12 +61,19 @@ func TestBulk(t *testing.T) {
 				}
 			}
 			work = new(big.Int).Add(work, Work(target))
-			if c := p.Checkpoint; c != nil && c.Height == height {
-				if c.Hash != hash {
+			if next < len(p.Checkpoints) && p.Checkpoints[next].Height == height {
+				if p.Checkpoints[next].Hash != hash {
 					t.Fatalf("checkpoint %d is %s", height, hash)
 				}
-				if p.MinWork != nil && work.Cmp(p.MinWork) != 0 {
-					t.Fatalf("work at the checkpoint is %x, the profile says %x", work, p.MinWork)
+				next++
+				if next == len(p.Checkpoints) && p.MinWork != nil && work.Cmp(p.MinWork) != 0 {
+					t.Fatalf("work at the last checkpoint is %x, the profile says %x", work, p.MinWork)
+				}
+			}
+			if height > 0 {
+				at := func(i uint32) Ancestor { return anc[i] }
+				if median := MedianTime(at, height); h.Time() <= median {
+					t.Fatalf("height %d: time %d is not after the median of the eleven before, %d", height, h.Time(), median)
 				}
 			}
 			anc = append(anc, Ancestor{Time: h.Time(), Bits: h.Bits(), Work: work})
@@ -75,7 +82,10 @@ func TestBulk(t *testing.T) {
 		}
 	}
 	t.Logf("%s: %d headers, tip %s, work %064x, %d held to the rule (%d at the limit)", p.Name, height, prev, work, ruled, eased)
-	if c := p.Checkpoint; c != nil && height > c.Height && p.MinWork != nil && work.Cmp(p.MinWork) < 0 {
+	if next != len(p.Checkpoints) {
+		t.Fatalf("the files pass %d of the profile's %d checkpoints", next, len(p.Checkpoints))
+	}
+	if p.MinWork != nil && work.Cmp(p.MinWork) < 0 {
 		t.Fatalf("work %x is below the profile's minimum", work)
 	}
 }

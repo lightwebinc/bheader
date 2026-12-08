@@ -5,6 +5,11 @@ until 1.0, a minor release may change the flags.
 
 ## Unreleased
 
+### Fixed
+
+- A binary made by `go install` says its release in `-version`, the log and
+  `/healthz`; it said `dev`.
+
 ## 0.1.0 - 2026-12-08
 
 ### Added

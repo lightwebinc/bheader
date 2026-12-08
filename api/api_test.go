@@ -178,7 +178,7 @@ func TestLegacy(t *testing.T) {
 	if ok("/getChain") != "lab" || ok("/getPresentHeight") != float64(4) || ok("/findChainTipHashHex") != hs[3].Hash().String() {
 		t.Fatal("chain, height or tip hash")
 	}
-	if v := ok("/getInfo").(map[string]any); v["chain"] != "lab" || v["heightBulk"] != float64(4) || v["heightLive"] != float64(4) || v["storage"] != "bheaderd" || fmt.Sprint(v["liveIngestors"]) != "[]" || fmt.Sprint(v["bulkIngestors"]) != "[]" || fmt.Sprint(v["packages"]) != "[]" {
+	if v := ok("/getInfo").(map[string]any); v["chain"] != "lab" || v["heightBulk"] != float64(4) || v["heightLive"] != float64(4) || v["storage"] != "bheaderd" || fmt.Sprint(v["liveIngestors"]) != "[test]" || fmt.Sprint(v["bulkIngestors"]) != "[]" || fmt.Sprint(v["packages"]) != "[]" {
 		t.Fatalf("info %v", v)
 	}
 	if v := ok("/findChainTipHeaderHex").(map[string]any); v["hash"] != hs[3].Hash().String() || v["height"] != float64(4) {

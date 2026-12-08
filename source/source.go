@@ -135,6 +135,7 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 	}
 	from := t.Tip().Height + 1
 	back := uint32(0)
+	idle, again := 0, false
 	for {
 		tip := t.Tip().Height
 		data, err := get(ctx, client, fmt.Sprintf("%s/headers?height=%d&count=%d", base, from, batch), maxBody)
@@ -162,15 +163,33 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 			}
 			from = tip + 1 - back
 			continue
+		case errors.Is(err, tracker.ErrOrphan) && !again:
+			// The service's chain changed between two headers of one
+			// answer: ask once more from the tip.
+			again = true
+			from, back = t.Tip().Height+1, 0
+			continue
 		default:
 			return claimed, fmt.Errorf("a header was refused (%s)", tracker.Reason(err))
 		}
-		// Below the tracker's tip an answer may be all headers it holds
-		// (after asking from further back). Above it, an answer with
-		// nothing new is a service with nothing to give: asking on would
-		// never end.
-		if fresh == 0 && from > tip {
-			return claimed, nil
+		// An answer with nothing new is expected below the tracker's tip
+		// (after asking from further back), where another source brought
+		// the same headers first, and where the tracker keeps them on a
+		// branch. It is not expected for ever: a service that answers a
+		// height with another height's headers, or keeps answering with
+		// headers already held, is left until the next round.
+		if fresh == 0 {
+			first := chain.Header(data[:chain.Size])
+			if in, held := t.ByHash(first.Hash()); held && in.Height != from {
+				return claimed, fmt.Errorf("the service answered height %d with the header at height %d", from, in.Height)
+			}
+			if from > tip {
+				if idle++; idle > 1+tracker.MaxBranch/int(batch) {
+					return claimed, errors.New("the service keeps answering with headers already held")
+				}
+			}
+		} else {
+			idle = 0
 		}
 		from += uint32(n) //nolint:gosec // at most a batch
 		if claimed != 0 && from > claimed {

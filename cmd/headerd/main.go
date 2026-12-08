@@ -210,9 +210,15 @@ func clearSocket(path string) error {
 	if fi.Mode()&os.ModeSocket == 0 {
 		return fmt.Errorf("-socket %s: it exists and is not a socket", path)
 	}
-	if c, err := net.DialTimeout("unix", path, time.Second); err == nil {
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
 		_ = c.Close()
 		return fmt.Errorf("-socket %s: another process is serving on it", path)
+	}
+	// Only a socket that refuses is one nobody listens on. One that does
+	// not answer in time may belong to a process that is busy.
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("-socket %s: it cannot be told whether a process is serving on it: %w", path, err)
 	}
 	return os.Remove(path)
 }

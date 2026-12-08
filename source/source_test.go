@@ -223,7 +223,8 @@ func TestFollowerLeavesAnotherChain(t *testing.T) {
 }
 
 // TestAServiceWithNothingNewEnds: a service that answers every request with
-// headers the tracker holds is asked a bounded number of times.
+// headers the tracker holds is asked a bounded number of times, and what it
+// did is said.
 func TestAServiceWithNothingNewEnds(t *testing.T) {
 	p := testchain.Params(t)
 	tr := testchain.Open(t, p)
@@ -247,13 +248,45 @@ func TestAServiceWithNothingNewEnds(t *testing.T) {
 	}()
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+		if err == nil || !strings.Contains(err.Error(), "answered height 4 with the header at height 1") {
+			t.Fatalf("got %v", err)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the follower did not stop asking")
 	}
 	if asked != 1 {
 		t.Fatalf("asked %d times", asked)
+	}
+}
+
+// TestFollowerGoesOnPastHeadersAlreadyHeld: an answer of headers another
+// source brought first does not end the round: the follower asks on and
+// takes what comes after them.
+func TestFollowerGoesOnPastHeadersAlreadyHeld(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := testchain.Grow(t, up, p.Genesis, 0, 9, 1)
+	down := testchain.Open(t, p)
+	inner := (&api.Server{Tracker: up}).Handler()
+	first := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Between the follower's reading of its tip and this answer,
+		// another source brings the same three headers.
+		if strings.HasSuffix(r.URL.Path, "/headers") && first {
+			first = false
+			for _, h := range hs[:3] {
+				if _, err := down.Offer(h, "other"); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	if _, err := (&Chaintracks{Batch: 3}).sync(context.Background(), srv.Client(), srv.URL+"/chaintracks/v2", down); err != nil {
+		t.Fatal(err)
+	}
+	if down.Tip().Hash != hs[8].Hash() {
+		t.Fatalf("tip %d: the follower stopped at headers it already held", down.Tip().Height)
 	}
 }

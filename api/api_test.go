@@ -1,11 +1,11 @@
 package api
 
 import (
-	"fmt"
 	"bufio"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"

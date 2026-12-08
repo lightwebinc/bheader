@@ -1,4 +1,4 @@
-# headerd
+# bheader
 
 A small daemon that keeps a network's block headers and answers two
 questions for anything on the same machine: **what is the merkle root at
@@ -7,15 +7,15 @@ transactions, no keys, no accounts.
 
 Every program that verifies a payment by SPV needs block headers from
 somewhere, and wherever they come from is something that program trusts.
-`headerd` makes that one decision a host makes once: it takes headers from
+`bheaderd` makes that one decision a host makes once: it takes headers from
 the sources it is given, **checks every one itself**, keeps the chain with
 the most work, and serves it to the overlay host, the wallet and the
 commands beside it, each in the dialect it already speaks.
 
 ```text
    bulk header files     ─┐                      ┌─▶ an overlay host's chain tracker
-   a chaintracks service ─┼─▶ headerd ───────────┼─▶ a BRC-100 wallet ("ChainTracks URL")
-   another headerd       ─┘   check the work,    ├─▶ a wallet in a browser (CORS)
+   a chaintracks service ─┼─▶ bheaderd ───────────┼─▶ a BRC-100 wallet ("ChainTracks URL")
+   another bheaderd       ─┘   check the work,    ├─▶ a wallet in a browser (CORS)
                               keep the most,     └─▶ any command (three GET routes)
                               store, answer
 ```
@@ -40,7 +40,7 @@ headers from it is an event, counted and pushed to whoever listens.
 **What you trust, in one sentence:** the release's last checkpoint and
 minimum chain work, and that the chain with the most work among the sources you gave
 it is the chain. A source that lies is refused, counted and shown; a source
-that withholds can delay `headerd`, and cannot make it hold a header without
+that withholds can delay `bheaderd`, and cannot make it hold a header without
 the work. A tracker that was fed another chain while catching up finds out
 at the next checkpoint and follows an honest source back; nothing is
 answered before the last one. More kinds of source make withholding harder.
@@ -49,14 +49,14 @@ answered before the last one. More kinds of source make withholding harder.
 ## Run it
 
 ```sh
-go install github.com/lightwebinc/headerd/cmd/headerd@latest
+go install github.com/lightwebinc/bheader/cmd/bheaderd@latest
 
-headerd -network main -dir /var/lib/headerd \
+bheaderd -network main -dir /var/lib/bheader \
     -source bulk=https://bulk.example.net/blockheaders \
     -source chaintracks=https://headers.example.net/chaintracks/v2
 ```
 
-`headerd` names no source of its own: where your headers come from is your
+`bheaderd` names no source of its own: where your headers come from is your
 decision, and it is the only egress the process has. From nothing, it reads
 the whole of mainnet from bulk files and checks every header in about
 fifteen seconds; a restart loads and checks the 78 MB it kept in about one.
@@ -80,7 +80,7 @@ business.
 | BSV Desktop | "ChainTracks URL": `http://127.0.0.1:8090` |
 | go-wallet-toolbox, the TypeScript wallet toolbox | the chaintracks remote URL: `http://127.0.0.1:8090/chaintracks/v2` |
 | A wallet in a browser | the same, with `-cors '*'` |
-| Another `headerd` | `-source chaintracks=http://that-host:8090/chaintracks/v2` |
+| Another `bheaderd` | `-source chaintracks=http://that-host:8090/chaintracks/v2` |
 
 The routes, their exact answers and what is frozen:
 [docs/interface.md](docs/interface.md).
@@ -99,10 +99,10 @@ The routes, their exact answers and what is frozen:
 
 ```sh
 make verify     # gofmt, vet, the dependency set (none), tests
-make headerd    # bin/headerd, one static binary
+make bheaderd    # bin/bheaderd, one static binary
 ```
 
-`headerd` imports only the Go standard library, and CI holds it to that. It
+`bheaderd` imports only the Go standard library, and CI holds it to that. It
 builds for Linux, FreeBSD and macOS without cgo.
 
 The difficulty rule is held to the chain itself: with the public bulk files

@@ -9,7 +9,7 @@ Two statuses mean different things everywhere:
 | Status | Meaning |
 | --- | --- |
 | `404` | the chain has no such header or height |
-| `503` with `Retry-After` | `headerd` cannot say: it has not passed its last checkpoint yet, or its storage failed |
+| `503` with `Retry-After` | `bheaderd` cannot say: it has not passed its last checkpoint yet, or its storage failed |
 
 ## Native: `/v1`
 
@@ -96,9 +96,9 @@ routes were frozen already, by the programs that call them.
 A new field may be added to a native answer. No field is removed or changes
 meaning.
 
-## Following headerd from a service of your own
+## Following bheaderd from a service of your own
 
-`headerd` follows any service that answers `/height` and
+`bheaderd` follows any service that answers `/height` and
 `/headers?height=H&count=N` in the chaintracks v2 shapes; `/tip/stream`
 makes a new tip arrive at once instead of at the next poll. Nothing else is
 called. The service needs no honesty: every header it sends is checked.

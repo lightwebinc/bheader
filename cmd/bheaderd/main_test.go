@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightwebinc/headerd/api"
-	"github.com/lightwebinc/headerd/internal/testchain"
+	"github.com/lightwebinc/bheader/api"
+	"github.com/lightwebinc/bheader/internal/testchain"
 )
 
 // start runs the command and returns its base URL and what stops it.
@@ -104,7 +104,7 @@ func TestDaemon(t *testing.T) {
 	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 	}}}
-	resp, err := client.Get("http://headerd/v1/root/7") //nolint:noctx // a test socket
+	resp, err := client.Get("http://bheaderd/v1/root/7") //nolint:noctx // a test socket
 	if err != nil {
 		t.Fatal(err)
 	}

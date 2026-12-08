@@ -19,7 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/lightwebinc/headerd/chain"
+	"github.com/lightwebinc/bheader/chain"
 )
 
 // Refusals. A header refused is not stored, and the same header may be

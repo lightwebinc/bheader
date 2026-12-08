@@ -23,8 +23,8 @@ func TestAnErrorNeverCarriesTheURL(t *testing.T) {
 	}
 	srv.Close()
 	_, err = get(context.Background(), c, at, 1024)
-	if err == nil || strings.Contains(err.Error(), secret) {
-		t.Fatalf("a failed request: %v", err)
+	if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), strings.TrimPrefix(srv.URL, "http://")) {
+		t.Fatalf("a failed request names the host and nothing else: %v", err)
 	}
 	if host("::not a url") != "the source" {
 		t.Fatal("a URL that does not parse names nothing")

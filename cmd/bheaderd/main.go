@@ -130,12 +130,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 		if err := clearSocket(*socket); err != nil {
 			return err
 		}
+		// Who may ask is the socket's owner and group, whatever the
+		// process's mask says, from the moment the socket exists.
+		mask := syscall.Umask(0o117)
 		ln, err := net.Listen("unix", *socket)
+		syscall.Umask(mask)
 		if err != nil {
 			return err
 		}
-		// Who may ask is the socket's owner and group, whatever the
-		// process's mask says.
 		if err := os.Chmod(*socket, 0o660); err != nil {
 			_ = ln.Close()
 			return err

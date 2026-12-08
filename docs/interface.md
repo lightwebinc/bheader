@@ -54,7 +54,8 @@ and `/chaintracks`.
 | `/header/height/{height}` | a header object |
 | `/header/hash/{hash}` | a header object |
 | `/headers?height=H&count=N` | `application/octet-stream`: up to N headers from H, 80 bytes each, at most 10,000 |
-| `/tip.bin`, `/header/height/{height}.bin`, `/header/hash/{hash}.bin`, `/headers.bin` | the same as 80-byte headers, the height in `X-Block-Height` |
+| `/tip.bin`, `/header/height/{height}.bin`, `/header/hash/{hash}.bin` | the same as one 80-byte header, the height in `X-Block-Height` |
+| `/headers.bin` | the same as `/headers` |
 | `/tip/stream` | server-sent events: the tip as a header object, then each new one |
 | `/reorg/stream` | server-sent events: `{"orphanedHashes", "commonAncestor", "newTip", "depth"}` |
 
@@ -71,6 +72,7 @@ What a wallet's "ChainTracks URL" setting calls. Every answer is
 | Route | `value` |
 | --- | --- |
 | `/getChain` | the network's name |
+| `/getInfo` | `{"chain", "heightBulk", "heightLive", "storage", "bulkIngestors", "liveIngestors", "packages"}`: both heights are the tip's, `liveIngestors` names the sources |
 | `/getPresentHeight` | the tip's height |
 | `/findChainTipHashHex` | the tip's hash |
 | `/findChainTipHeaderHex` | the tip as a header object |

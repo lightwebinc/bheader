@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -31,26 +32,48 @@ type Source interface {
 // maxBody bounds what one answer may be: 10,000 headers, or a bulk file.
 const maxBody = 64 << 20
 
+// host is the part of a source's URL that an error may name. A source's
+// URL can carry what its operator gave it to be let in (user and password,
+// a key in the path or the query), and what a source failed with is shown
+// to every caller of /v1/sources: an error names the host and nothing else.
+func host(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "the source"
+	}
+	return u.Host
+}
+
+// plain takes the URL out of an error of net/http, which quotes the whole
+// of it.
+func plain(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("%s %s: %w", strings.ToLower(ue.Op), host(ue.URL), ue.Err)
+	}
+	return err
+}
+
 func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, plain(err)
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, plain(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("%s: status %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("%s: status %d", host(url), resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, err
+		return nil, plain(err)
 	}
 	if int64(len(b)) > limit {
-		return nil, fmt.Errorf("%s: answer over %d bytes", url, limit)
+		return nil, fmt.Errorf("%s: answer over %d bytes", host(url), limit)
 	}
 	return b, nil
 }

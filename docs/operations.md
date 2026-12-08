@@ -7,7 +7,7 @@
 | `-network` | `main` | `main`, `test`, or the path of a private chain's profile |
 | `-dir` | none | where the headers are kept, in `<dir>/<network>.headers`. Without it they are kept in memory and fetched again at the next start |
 | `-listen` | `127.0.0.1:8090` | the TCP address; empty serves none |
-| `-socket` | none | a Unix socket to serve on as well. A socket left there by a stopped process is replaced; a file that is not a socket, or a socket a running process answers on, stops the start |
+| `-socket` | none | a Unix socket to serve on as well. A socket left there by a stopped process is replaced; a file that is not a socket, or a socket a running process answers on, stops the start. Its mode is `0660`: the owner and the group of the process may ask |
 | `-source` | none | `kind=URL`, repeated for more. Without one the process serves what it holds and learns nothing new |
 | `-cors` | none | sent as `Access-Control-Allow-Origin`, usually `*`, for a wallet in a browser |
 | `-version` | | print the version |
@@ -75,7 +75,7 @@ JSON file given to `-network`:
 
 | Field | Meaning |
 | --- | --- |
-| `name` | the profile's name; the file kept is `<name>.headers`. Not `main` or `test` |
+| `name` | the profile's name: lower-case letters, digits and hyphens, 32 at most, not `main` or `test`. The file kept is `<name>.headers`, and it is what `/network` and `/getChain` answer. A wallet checks that answer against the chain it was set to: name a regression-test chain `regtest` when a wallet built on the TypeScript wallet toolbox is to use it |
 | `genesis` | the header at height 0 |
 | `pow_limit` | the easiest target allowed, compact, in hex. Default `207fffff` |
 | `retarget` | hold headers above `daa_height` to the difficulty rule. Default false |

@@ -203,6 +203,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /getChain", func(w http.ResponseWriter, _ *http.Request) {
 		legacy(w, s.Tracker.Params().Name)
 	})
+	// What a chaintracks service says of itself. This tracker keeps one
+	// store, so the bulk height and the live height are both the tip's.
+	mux.HandleFunc("GET /getInfo", s.ready(func(w http.ResponseWriter, _ *http.Request) {
+		st := s.Tracker.Stats()
+		live := make([]string, 0, len(st.Sources))
+		for name := range st.Sources {
+			live = append(live, name)
+		}
+		sort.Strings(live)
+		legacy(w, map[string]any{
+			"chain": s.Tracker.Params().Name, "heightBulk": st.Tip.Height, "heightLive": st.Tip.Height,
+			"storage": "bheaderd", "bulkIngestors": []string{}, "liveIngestors": live, "packages": []any{},
+		})
+	}))
 	mux.HandleFunc("GET /getPresentHeight", s.ready(func(w http.ResponseWriter, _ *http.Request) {
 		legacy(w, s.Tracker.Tip().Height)
 	}))

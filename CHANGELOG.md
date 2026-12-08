@@ -23,4 +23,7 @@ until 1.0, a minor release may change the flags.
 - The routes: native `/v1`, chaintracks v2 with its event streams and binary
   routes, and the legacy chaintracks routes; `404` kept apart from `503`.
 - The daemon: profiles `main`, `test` and a private chain from a file; a
-  TCP address and a Unix socket; CORS on request; metrics.
+  TCP address and a Unix socket (mode `0660`); CORS on request; metrics.
+- What a source failed with names the source's host and never its URL, so
+  nothing an operator put in a URL to be let in is shown by `/v1/sources`.
+- A caller that does not read its answer, or sits idle, is let go.

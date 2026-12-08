@@ -16,7 +16,7 @@ commands beside it, each in the dialect it already speaks.
    bulk header files     ─┐                      ┌─▶ an overlay host's chain tracker
    a chaintracks service ─┼─▶ bheaderd ───────────┼─▶ a BRC-100 wallet ("ChainTracks URL")
    another bheaderd       ─┘   check the work,    ├─▶ a wallet in a browser (CORS)
-                              keep the most,     └─▶ any command (three GET routes)
+                              keep the most,     └─▶ any command (plain GET routes)
                               store, answer
 ```
 

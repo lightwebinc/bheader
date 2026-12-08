@@ -5,6 +5,8 @@ until 1.0, a minor release may change the flags.
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-08
+
 ### Fixed
 
 - A binary made by `go install` says its release in `-version`, the log and

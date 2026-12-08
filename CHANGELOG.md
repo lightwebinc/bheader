@@ -5,6 +5,8 @@ until 1.0, a minor release may change the flags.
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-08
+
 ### Added
 
 - The tracker: every header checked (work, the difficulty rule above height

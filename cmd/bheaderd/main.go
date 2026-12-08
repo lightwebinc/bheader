@@ -130,8 +130,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 		if err := clearSocket(*socket); err != nil {
 			return err
 		}
+		// Who may ask is the socket's owner and group, whatever the
+		// process's mask says, from the moment the socket exists.
+		mask := syscall.Umask(0o117)
 		ln, err := net.Listen("unix", *socket)
+		syscall.Umask(mask)
 		if err != nil {
+			return err
+		}
+		if err := os.Chmod(*socket, 0o660); err != nil {
+			_ = ln.Close()
 			return err
 		}
 		listeners = append(listeners, ln)
@@ -139,7 +147,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	var wg sync.WaitGroup
 	servers := make([]*http.Server, 0, len(listeners))
 	for _, ln := range listeners {
-		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		// The longest answer is 800 kB: a caller that does not finish
+		// its request's headers, does not read its answer or sits idle
+		// is let go. No route reads a body. An event stream sets its
+		// own deadline at every write.
+		srv := &http.Server{
+			Handler:           handler,
+			ReadHeaderTimeout: 10 * time.Second,
+			WriteTimeout:      60 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+			MaxHeaderBytes:    16 << 10,
+		}
 		servers = append(servers, srv)
 		logger.Info("serving", "address", ln.Addr().String())
 		wg.Add(1)

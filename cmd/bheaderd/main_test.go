@@ -104,6 +104,9 @@ func TestDaemon(t *testing.T) {
 	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 	}}}
+	if fi, err := os.Stat(sock); err != nil || fi.Mode().Perm() != 0o660 {
+		t.Fatalf("the socket's mode: %v, %v", fi, err)
+	}
 	resp, err := client.Get("http://bheaderd/v1/root/7") //nolint:noctx // a test socket
 	if err != nil {
 		t.Fatal(err)

@@ -105,6 +105,16 @@ func Custom(data []byte) (*Params, error) {
 	if c.Name == "" || c.Name == "main" || c.Name == "test" {
 		return nil, errors.New("chain: profile: a private chain needs a name of its own")
 	}
+	// The name is part of a file's name and is what the network routes
+	// answer.
+	if len(c.Name) > 32 {
+		return nil, errors.New("chain: profile: a name is at most 32 characters")
+	}
+	for _, r := range c.Name {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return nil, errors.New("chain: profile: a name is lower-case letters, digits and hyphens")
+		}
+	}
 	g, err := hex.DecodeString(c.Genesis)
 	if err != nil || len(g) != Size {
 		return nil, errors.New("chain: profile: genesis is 160 hex characters")

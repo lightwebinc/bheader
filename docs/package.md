@@ -1,6 +1,6 @@
 # The tracker as a Go package
 
-The daemon is a thin command around three packages. A program that already
+The daemon is a thin command around four packages. A program that already
 terminates a header source of its own (an overlay bridge on the header lane,
 a node) imports them instead of running a second process, and serves the
 same routes.

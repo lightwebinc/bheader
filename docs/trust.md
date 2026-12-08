@@ -16,6 +16,13 @@ Every header, from every source, at every start:
 | Past the last checkpoint, a branch does not leave the chain further back than `bheaderd` follows (4,096 headers) | `deep` | unbounded work on old branches |
 | No more than 131,072 headers are kept on branches | `full` | a source that fills memory with branches |
 
+The bound on branches is a bound on memory, not on time. Below the last
+checkpoint a header needs only the network's easiest target, so a source
+you gave `bheaderd` that mines such headers can keep it busy checking
+branches, and can fill the branch store until the chain passes the next
+checkpoint, which empties it. It delays catching up; it does not change what
+is held. `refused_full` in the metrics is that source.
+
 A header offered after storage failed is refused as `storage`: see
 [below](#when-storage-fails).
 
@@ -24,7 +31,9 @@ offered it (`/v1/sources`, `bheader_source_headers_total`).
 
 Headers are checked again when the process starts: it does not trust its own
 disk. A header that fails, and everything after it, is dropped and fetched
-again.
+again. A header is written when it is taken and the file is not flushed to
+the disk at every one, so a power loss can cost the newest headers: the next
+start finds a shorter chain, checks it, and fetches the rest.
 
 ## The difficulty rule
 
@@ -115,7 +124,8 @@ never answered as "no such header".
 ## Privacy
 
 `bheaderd` holds no key and has no accounts. It writes no request log. It
-listens on loopback and, when asked, a Unix socket. A caller is not asked
+listens on loopback and, when asked, a Unix socket that its owner and group
+may open. A caller is not asked
 who it is, and nothing about a caller is kept. What leaves the machine is
 only the requests to the sources it was given, which ask for headers by
 height: they say that this host follows the chain, and nothing about what it

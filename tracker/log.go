@@ -78,12 +78,16 @@ func (l *fileLog) read(height uint32, buf []byte) error {
 
 func (l *fileLog) write(height uint32, data []byte) error {
 	off := int64(height) * chain.Size
+	// After a write that failed the size is not known (-1), so the next
+	// one truncates first.
 	if off != l.size {
+		l.size = -1
 		if err := l.f.Truncate(off); err != nil {
 			return err
 		}
 	}
 	if _, err := l.f.WriteAt(data, off); err != nil {
+		l.size = -1
 		return err
 	}
 	l.size = off + int64(len(data))

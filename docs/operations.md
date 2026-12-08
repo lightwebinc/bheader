@@ -7,19 +7,21 @@
 | `-network` | `main` | `main`, `test`, or the path of a private chain's profile |
 | `-dir` | none | where the headers are kept, in `<dir>/<network>.headers`. Without it they are kept in memory and fetched again at the next start |
 | `-listen` | `127.0.0.1:8090` | the TCP address; empty serves none |
-| `-socket` | none | a Unix socket to serve on as well |
+| `-socket` | none | a Unix socket to serve on as well. A socket left there by a stopped process is replaced; a file that is not a socket, or a socket a running process answers on, stops the start |
 | `-source` | none | `kind=URL`, repeated for more. Without one the process serves what it holds and learns nothing new |
 | `-cors` | none | sent as `Access-Control-Allow-Origin`, usually `*`, for a wallet in a browser |
 | `-version` | | print the version |
 
 One directory belongs to one process: a second `headerd` on it refuses to
-start.
+start. One directory also belongs to one network: `headerd` refuses to start
+on a file that begins at another network's genesis, and leaves the file as
+it is.
 
 ## Sources
 
 | Kind | URL | What it is |
 | --- | --- | --- |
-| `bulk` | a folder | an index, `<network>NetBlockHeaders.json`, and the header files it lists. Read once at start, before anything else: a tracker with nothing catches up in seconds |
+| `bulk` | a folder | an index, `<network>NetBlockHeaders.json`, and the header files it lists. Read once at start: a tracker with nothing catches up in seconds. The services are followed beside it from the start, so a bulk source that is slow or down holds nothing back |
 | `chaintracks` | the base of the chaintracks v2 routes | another `headerd`, a chaintracks server, or a broadcaster that serves them. Followed for as long as the process runs: its tip stream, and a poll every 30 seconds |
 
 Give more than one, of more than one kind, run by different parties. A
@@ -53,7 +55,7 @@ PrivateTmp=yes
 WantedBy=multi-user.target
 ```
 
-It needs no privilege, about 80 MB of disk for mainnet, and under 100 MB of
+It needs no privilege, about 80 MB of disk for mainnet, and about 100 MB of
 memory.
 
 ## A private chain
@@ -81,7 +83,7 @@ JSON file given to `-network`:
 | `min_difficulty_gap` | seconds after which a header may be mined at the limit, as the public test network allows after 1200 |
 | `min_bits` | without the rule: refuse a header that declares an easier target than this |
 
-A private chain has no compiled checkpoint, so its tracker answers from the
+A private chain has no compiled checkpoints, so its tracker answers from the
 first header. Anyone who can mine at its difficulty can extend it: that is
 what a private chain is.
 
@@ -91,7 +93,8 @@ what a private chain is.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `headerd_ready` | | 1 when the chain has passed the checkpoint and answers |
+| `headerd_ready` | | 1 when the chain has passed the last checkpoint and answers |
+| `headerd_storage_failed` | | 1 when a write or a read failed: nothing is taken or answered, and the process exits to be started again |
 | `headerd_tip_height` | | the tip's height |
 | `headerd_tip_time_seconds` | | the time in the tip's header; `time() - headerd_tip_time_seconds` is how old the tip is |
 | `headerd_reorgs_total` | | changes of the best chain that removed headers |
@@ -100,16 +103,20 @@ what a private chain is.
 | `headerd_source_claimed_height` | `source` | the tip height the source last said it has |
 | `headerd_source_up` | `source` | 1 when the source last worked |
 
-Worth an alert: `headerd_ready == 0` for longer than a start takes; a tip
-older than an hour or two; any `refused_work`, `refused_rule` or
-`refused_checkpoint` (a source offered a header without the work, which an
-honest source never does); a source whose claimed height is well ahead of
+Worth an alert: `headerd_ready == 0` for longer than a start takes;
+`headerd_storage_failed == 1`; a tip older than an hour or two; any
+`refused_work`, `refused_rule`, `refused_time` or `refused_checkpoint` (a
+source offered a header that breaks a rule or belongs to another chain,
+which an honest source never does); any `refused_full` (a source is filling
+the branch store); a source whose claimed height is well ahead of
 the tip (it claims a chain it does not deliver) or well behind the others.
 
 ## What the log says
 
 At every start, one line states what the process trusts: the network, the
-checkpoint and the minimum work. A change of the best chain is a warning
+last checkpoint, how many checkpoints the release has, and the minimum
+work. A change of the best chain is a warning
 with the height the chains share and how many headers left. A header on
 disk that fails its check is a warning, and it and what follows are fetched
-again. Requests are not logged.
+again. A storage failure is an error, and the process exits. Requests are
+not logged.

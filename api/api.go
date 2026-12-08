@@ -4,9 +4,9 @@
 // "ChainTracks URL" setting calls.
 //
 // Two answers are kept apart everywhere: 404 is "this chain has no such
-// header", and 503 is "this tracker cannot say yet" (it has not passed its
-// checkpoint). A caller that verifies a proof must never read the second as
-// the first.
+// header", and 503 is "this tracker cannot say" (it has not passed its last
+// checkpoint yet, or its storage failed). A caller that verifies a proof
+// must never read the second as the first.
 package api
 
 import (
@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lightwebinc/headerd/chain"
@@ -30,6 +31,13 @@ const MaxHeaders = 10000
 // proxy between does not close it.
 const keepalive = 15 * time.Second
 
+// DefaultMaxStreams is how many event streams are served at once.
+const DefaultMaxStreams = 256
+
+// streamWrite is how long one event may take to be written to a listener
+// before the stream is closed: a listener that does not read holds nothing.
+const streamWrite = 10 * time.Second
+
 // Server serves one tracker.
 type Server struct {
 	// Tracker answers every route.
@@ -39,6 +47,11 @@ type Server struct {
 	CORS string
 	// Version is reported at /healthz.
 	Version string
+	// MaxStreams is how many event streams are served at once; one more is
+	// answered 503. Zero is DefaultMaxStreams.
+	MaxStreams int
+
+	streams atomic.Int64
 }
 
 // chaintracksPrefixes are where the chaintracks v2 routes are served: the
@@ -62,6 +75,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		in, ok := s.Tracker.ByHeight(height)
 		if !ok {
+			if s.unsure(w) {
+				return
+			}
 			writeJSON(w, http.StatusNotFound, map[string]any{"height": height})
 			return
 		}
@@ -74,6 +90,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		in, ok := s.Tracker.ByHeight(height)
 		if !ok {
+			if s.unsure(w) {
+				return
+			}
 			writeJSON(w, http.StatusNotFound, map[string]any{"height": height})
 			return
 		}
@@ -87,6 +106,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		in, ok := s.Tracker.ByHash(hash)
 		if !ok {
+			if s.unsure(w) {
+				return
+			}
 			writeJSON(w, http.StatusNotFound, map[string]any{"hash": hash.String()})
 			return
 		}
@@ -167,8 +189,12 @@ func (s *Server) Handler() http.Handler {
 					writeJSON(w, http.StatusBadRequest, map[string]any{"error": "missing or invalid parameter: height or count"})
 					return
 				}
+				data := s.Tracker.Headers(height, count)
+				if data == nil && s.unsure(w) {
+					return
+				}
 				w.Header().Set("Content-Type", "application/octet-stream")
-				_, _ = w.Write(s.Tracker.Headers(height, count))
+				_, _ = w.Write(data)
 			}))
 		}
 	}
@@ -194,6 +220,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		in, ok := s.Tracker.ByHeight(uint32(height))
 		if !ok {
+			if s.unsure(w) {
+				return
+			}
 			legacyError(w, http.StatusNotFound, "ERR_NOT_FOUND", "Header not found at height "+strconv.FormatUint(height, 10))
 			return
 		}
@@ -207,6 +236,9 @@ func (s *Server) Handler() http.Handler {
 		}
 		in, ok := s.Tracker.ByHash(hash)
 		if !ok {
+			if s.unsure(w) {
+				return
+			}
 			legacyError(w, http.StatusNotFound, "ERR_NOT_FOUND", "Header not found for hash "+hash.String())
 			return
 		}
@@ -218,13 +250,17 @@ func (s *Server) Handler() http.Handler {
 			legacyError(w, http.StatusBadRequest, "ERR_INVALID_PARAMS", "missing or invalid parameter: height or count")
 			return
 		}
-		legacy(w, hex.EncodeToString(s.Tracker.Headers(height, count)))
+		data := s.Tracker.Headers(height, count)
+		if data == nil && s.unsure(w) {
+			return
+		}
+		legacy(w, hex.EncodeToString(data))
 	}))
 
 	// For an operator.
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		st := s.Tracker.Stats()
-		writeJSON(w, http.StatusOK, map[string]any{"network": st.Network, "ready": st.Ready, "height": st.Tip.Height, "version": s.Version})
+		writeJSON(w, http.StatusOK, map[string]any{"network": st.Network, "ready": st.Ready, "height": st.Tip.Height, "version": s.Version, "storage_failed": st.Failed})
 	})
 	mux.HandleFunc("GET /readyz", s.ready(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
@@ -246,24 +282,38 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-// ready answers 503 while the tracker has not passed its checkpoint: it
-// cannot say what the chain is yet, which is not the same as "not found".
+// ready answers 503 while the tracker cannot say what the chain is, which
+// is not the same as "not found".
 func (s *Server) ready(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.Tracker.Ready() {
-			w.Header().Set("Retry-After", "5")
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"error":  "the chain has not reached this release's checkpoint yet",
-				"height": s.Tracker.Tip().Height,
-			})
+		if s.unsure(w) {
 			return
 		}
 		next(w, r)
 	}
 }
 
+// unsure answers 503 and reports true when the tracker is not ready. A
+// route calls it again before it answers "not found": storage can fail
+// between the first check and the read, and a header that could not be read
+// is not a header the chain does not have.
+func (s *Server) unsure(w http.ResponseWriter) bool {
+	st := s.Tracker.Stats()
+	if st.Ready {
+		return false
+	}
+	reason := "the chain has not reached this release's last checkpoint yet"
+	if st.Failed {
+		reason = "storage failed; the process is to be started again"
+	}
+	w.Header().Set("Retry-After", "5")
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": reason, "height": st.Tip.Height})
+	return true
+}
+
 func (s *Server) header(w http.ResponseWriter, in tracker.Info, ok, bin bool) {
 	switch {
+	case !ok && s.unsure(w):
 	case !ok:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "Header not found"})
 	case bin:
@@ -277,20 +327,35 @@ func (s *Server) header(w http.ResponseWriter, in tracker.Info, ok, bin bool) {
 // first set it starts with the current tip. render returns nil for an
 // event the stream does not carry.
 func (s *Server) stream(w http.ResponseWriter, r *http.Request, first bool, render func(tracker.Event) any) {
+	limit := int64(s.MaxStreams)
+	if limit == 0 {
+		limit = DefaultMaxStreams
+	}
+	if s.streams.Add(1) > limit {
+		s.streams.Add(-1)
+		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "as many event streams are open as are served"})
+		return
+	}
+	defer s.streams.Add(-1)
 	rc := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	events, stop := s.Tracker.Subscribe()
 	defer stop()
+	write := func(text string) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(streamWrite))
+		if _, err := fmt.Fprint(w, text); err != nil {
+			return false
+		}
+		return rc.Flush() == nil
+	}
 	send := func(v any) bool {
 		b, err := json.Marshal(v)
 		if err != nil {
 			return false
 		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
-			return false
-		}
-		return rc.Flush() == nil
+		return write("data: " + string(b) + "\n\n")
 	}
 	if first && s.Tracker.Ready() {
 		if !send(render(tracker.Event{Tip: s.Tracker.Tip()})) {
@@ -316,7 +381,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, first bool, rend
 				return
 			}
 		case <-tick.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil || rc.Flush() != nil {
+			if !write(": keepalive\n\n") {
 				return
 			}
 		}
@@ -329,8 +394,11 @@ func (s *Server) status() map[string]any {
 		"network": st.Network, "ready": st.Ready, "height": st.Tip.Height, "hash": st.Tip.Hash.String(),
 		"work": fmt.Sprintf("%064x", st.Work), "reorgs": st.Reorgs, "branch_headers": st.Branch,
 	}
-	if c := s.Tracker.Params().Checkpoint; c != nil {
+	out["storage_failed"] = st.Failed
+	if c := s.Tracker.Params().Last(); c != nil {
 		out["checkpoint"] = map[string]any{"height": c.Height, "hash": c.Hash.String()}
+		out["checkpoints"] = len(s.Tracker.Params().Checkpoints)
+		out["checkpoints_passed"] = st.Passed
 	}
 	srcs := map[string]any{}
 	for name, src := range st.Sources {
@@ -366,7 +434,12 @@ func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
 	if st.Ready {
 		ready = 1
 	}
-	gauge("headerd_ready", "1 when the chain has passed the checkpoint and answers.", ready)
+	gauge("headerd_ready", "1 when the chain has passed the last checkpoint and answers.", ready)
+	failed := 0
+	if st.Failed {
+		failed = 1
+	}
+	gauge("headerd_storage_failed", "1 when storage failed: nothing is taken or answered until a restart.", failed)
 	gauge("headerd_tip_height", "Height of the best chain's tip.", st.Tip.Height)
 	gauge("headerd_tip_time_seconds", "Time in the best chain's tip header.", st.Tip.Header.Time())
 	gauge("headerd_branch_headers", "Headers kept on branches with less work.", st.Branch)

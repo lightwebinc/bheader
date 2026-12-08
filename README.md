@@ -30,17 +30,20 @@ A source only proposes. A header is stored when, and only when:
 - above the height where the current difficulty rule took force (504,032 on
   mainnet), its target is **exactly** the one the rule gives from the
   headers before it;
-- it does not contradict the checkpoint the release was built with;
-- its time is not more than two hours ahead of this clock.
+- it does not contradict a checkpoint the release was built with;
+- its time is after the median of the eleven headers before it, and not
+  more than two hours ahead of this clock.
 
 The chain with the most cumulative work is the chain. A change that removes
 headers from it is an event, counted and pushed to whoever listens.
 
-**What you trust, in one sentence:** the release's checkpoint and minimum
-chain work, and that the chain with the most work among the sources you gave
+**What you trust, in one sentence:** the release's last checkpoint and
+minimum chain work, and that the chain with the most work among the sources you gave
 it is the chain. A source that lies is refused, counted and shown; a source
 that withholds can delay `headerd`, and cannot make it hold a header without
-the work. More kinds of source make withholding harder.
+the work. A tracker that was fed another chain while catching up finds out
+at the next checkpoint and follows an honest source back; nothing is
+answered before the last one. More kinds of source make withholding harder.
 [docs/trust.md](docs/trust.md) has the detail, and what is not checked.
 
 ## Run it

@@ -8,9 +8,16 @@ until 1.0, a minor release may change the flags.
 ### Added
 
 - The tracker: every header checked (work, the difficulty rule above height
-  504,031 on mainnet and 1,188,697 on the test network, a checkpoint, the
-  two-hour rule), the chain with the most work kept, a reorganization as an
-  event, headers on disk checked again at every start.
+  504,031 on mainnet and 1,188,697 on the test network, the checkpoints, the
+  median of the eleven headers before, the two-hour rule), the chain with
+  the most work kept, a reorganization as an event, headers on disk checked
+  again at every start.
+- Checkpoints at every 100,000th height, at the two fork heights (478,559
+  and 556,767 on mainnet) and at one recent height. A source that follows
+  another chain is refused at the fork; a tracker that was fed a wrong chain
+  while catching up follows an honest source back at the next checkpoint.
+- A storage failure stops the tracker: no header taken, `503` on every
+  route, and the daemon exits to be started again.
 - Sources `bulk` (static header files) and `chaintracks` (the chaintracks v2
   routes, with the tip stream).
 - The routes: native `/v1`, chaintracks v2 with its event streams and binary

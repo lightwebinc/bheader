@@ -95,11 +95,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 		return err
 	}
 	defer func() { _ = t.Close() }()
+	ctx, stopSources := context.WithCancel(ctx)
+	defer stopSources()
 
 	// What this process trusts, said once, where an operator will see it.
 	trust := []any{"network", params.Name, "version", version, "height", t.Tip().Height}
-	if c := params.Checkpoint; c != nil {
-		trust = append(trust, "checkpoint_height", c.Height, "checkpoint_hash", c.Hash.String())
+	if c := params.Last(); c != nil {
+		trust = append(trust, "checkpoint_height", c.Height, "checkpoint_hash", c.Hash.String(), "checkpoints", len(params.Checkpoints))
 	}
 	if params.MinWork != nil {
 		trust = append(trust, "minimum_work", fmt.Sprintf("%x", params.MinWork))
@@ -125,7 +127,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 		}
 	}
 	if *socket != "" {
-		_ = os.Remove(*socket) // a socket a stopped process left
+		if err := clearSocket(*socket); err != nil {
+			return err
+		}
 		ln, err := net.Listen("unix", *socket)
 		if err != nil {
 			return err
@@ -147,8 +151,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 		}()
 	}
 
-	// Bulk sources first, one after another, so a tracker with nothing
-	// catches up from files before it asks a service header by header.
+	// Bulk sources one after another, so a tracker with nothing catches up
+	// from files. The services are followed from the start beside them: a
+	// bulk source that is slow or down holds nothing back.
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -160,16 +165,24 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 		if len(bulk) > 0 && ctx.Err() == nil {
 			logger.Info("bulk sources read", "height", t.Tip().Height, "ready", t.Ready())
 		}
-		for _, f := range follow {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				_ = f.Run(ctx, t)
-			}()
-		}
 	}()
+	for _, f := range follow {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = f.Run(ctx, t)
+		}()
+	}
 
-	<-ctx.Done()
+	var failed error
+	select {
+	case <-ctx.Done():
+	case <-t.Failed():
+		// Leave, so whoever runs this starts it again: a start reads and
+		// checks what is on disk.
+		failed = tracker.ErrStorage
+		stopSources()
+	}
 	shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, srv := range servers {
@@ -180,7 +193,34 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	if *socket != "" {
 		_ = os.Remove(*socket)
 	}
-	return nil
+	return failed
+}
+
+// clearSocket removes what a stopped process left at path. It removes
+// nothing else: not a file that is not a socket, and not a socket a running
+// process answers on.
+func clearSocket(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("-socket %s: it exists and is not a socket", path)
+	}
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		_ = c.Close()
+		return fmt.Errorf("-socket %s: another process is serving on it", path)
+	}
+	// Only a socket that refuses is one nobody listens on. One that does
+	// not answer in time may belong to a process that is busy.
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("-socket %s: it cannot be told whether a process is serving on it: %w", path, err)
+	}
+	return os.Remove(path)
 }
 
 func profile(network string) (*chain.Params, error) {

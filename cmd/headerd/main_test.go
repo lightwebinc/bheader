@@ -133,3 +133,37 @@ func TestArguments(t *testing.T) {
 		t.Fatalf("version: %v %q", err, out.String())
 	}
 }
+
+// TestClearSocket: only a socket nobody answers on is removed.
+func TestClearSocket(t *testing.T) {
+	dir := t.TempDir()
+	if err := clearSocket(filepath.Join(dir, "none")); err != nil {
+		t.Fatalf("no file: %v", err)
+	}
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearSocket(file); err == nil {
+		t.Fatal("a file that is not a socket was accepted")
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal("a file that is not a socket was removed")
+	}
+	live := filepath.Join(dir, "live.sock")
+	ln, err := net.Listen("unix", live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clearSocket(live); err == nil {
+		t.Fatal("a socket in use was accepted")
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = ln.Close()
+	if err := clearSocket(live); err != nil {
+		t.Fatalf("a socket a stopped process left: %v", err)
+	}
+	if _, err := os.Stat(live); !os.IsNotExist(err) {
+		t.Fatal("the stale socket is still there")
+	}
+}

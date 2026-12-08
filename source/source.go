@@ -84,7 +84,7 @@ func (c *Chaintracks) Name() string {
 }
 
 // errDiverged is a service whose chain leaves the tracker's further back
-// than the tracker follows.
+// than the tracker follows, or shares nothing with it.
 var errDiverged = errors.New("the service's chain leaves this one too far back to follow")
 
 // Run follows the service until ctx ends.
@@ -135,7 +135,9 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 	}
 	from := t.Tip().Height + 1
 	back := uint32(0)
+	idle, again := 0, false
 	for {
+		tip := t.Tip().Height
 		data, err := get(ctx, client, fmt.Sprintf("%s/headers?height=%d&count=%d", base, from, batch), maxBody)
 		if err != nil {
 			return claimed, err
@@ -143,28 +145,54 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 		if len(data) == 0 {
 			return claimed, nil
 		}
-		n, err := t.OfferAll(data, c.Name())
+		n, fresh, err := t.OfferAll(data, c.Name())
 		switch {
 		case err == nil:
 		case errors.Is(err, tracker.ErrOrphan) && n == 0:
 			// The service's chain leaves this one at or below the tip: ask
-			// from further back, twice as far each time.
-			if back == 0 {
-				back = 1
-			} else {
-				back *= 2
-			}
-			tip := t.Tip().Height
-			if back > tracker.DefaultWindow || back > tip {
+			// from further back, twice as far each time. A tracker past its
+			// checkpoints follows a branch inside its window only; one that
+			// is not may have been fed another chain, and goes back as far
+			// as it holds.
+			if back >= tip || (t.Ready() && back >= tracker.DefaultWindow) {
 				return claimed, errDiverged
 			}
+			back = max(1, 2*back)
+			if back > tip {
+				back = tip
+			}
 			from = tip + 1 - back
+			continue
+		case errors.Is(err, tracker.ErrOrphan) && !again:
+			// The service's chain changed between two headers of one
+			// answer: ask once more from the tip.
+			again = true
+			from, back = t.Tip().Height+1, 0
 			continue
 		default:
 			return claimed, fmt.Errorf("a header was refused (%s)", tracker.Reason(err))
 		}
+		// An answer with nothing new is expected below the tracker's tip
+		// (after asking from further back), where another source brought
+		// the same headers first, and where the tracker keeps them on a
+		// branch. It is not expected for ever: a service that answers a
+		// height with another height's headers, or keeps answering with
+		// headers already held, is left until the next round.
+		if fresh == 0 {
+			first := chain.Header(data[:chain.Size])
+			if in, held := t.ByHash(first.Hash()); held && in.Height != from {
+				return claimed, fmt.Errorf("the service answered height %d with the header at height %d", from, in.Height)
+			}
+			if from > tip {
+				if idle++; idle > 1+tracker.MaxBranch/int(batch) {
+					return claimed, errors.New("the service keeps answering with headers already held")
+				}
+			}
+		} else {
+			idle = 0
+		}
 		from += uint32(n) //nolint:gosec // at most a batch
-		if n < int(batch) {
+		if claimed != 0 && from > claimed {
 			return claimed, nil
 		}
 	}
@@ -297,7 +325,7 @@ func (b *Bulk) run(ctx context.Context, t *tracker.Tracker) error {
 		if skip > len(data) {
 			return fmt.Errorf("%s is shorter than the index says", f.FileName)
 		}
-		if _, err := t.OfferAll(data[skip:len(data)/chain.Size*chain.Size], b.Name()); err != nil {
+		if _, _, err := t.OfferAll(data[skip:len(data)/chain.Size*chain.Size], b.Name()); err != nil {
 			return fmt.Errorf("%s: a header was refused (%s)", f.FileName, tracker.Reason(err))
 		}
 		t.Report(b.Name(), f.FirstHeight+f.Count-1, nil)

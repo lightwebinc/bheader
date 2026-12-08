@@ -32,10 +32,13 @@ type Params struct {
 	// MinBits is a floor for a chain without the difficulty rule: a header
 	// that declares an easier target is refused. Zero is no floor.
 	MinBits uint32
-	// Checkpoint is a header the release was built knowing. The best chain
-	// must contain it; nothing at or below it is ever replaced; and nothing
-	// is answered until the chain has passed it. Nil is no checkpoint.
-	Checkpoint *Checkpoint
+	// Checkpoints are headers the release was built knowing, lowest first.
+	// The best chain must contain every one; nothing at or below one the
+	// chain has passed is ever replaced; and nothing is answered until the
+	// chain has passed the last. Each is an ancestor of the last, so the
+	// earlier ones add nothing to what is trusted: they are where a tracker
+	// that was fed another chain finds out, and how far back it has to go.
+	Checkpoints []Checkpoint
 	// MinWork is the least cumulative work a chain must show before
 	// anything is answered from it. Nil is none.
 	MinWork *big.Int
@@ -45,6 +48,14 @@ type Params struct {
 type Checkpoint struct {
 	Height uint32
 	Hash   Hash
+}
+
+// Last is the highest checkpoint, nil when the profile has none.
+func (p *Params) Last() *Checkpoint {
+	if len(p.Checkpoints) == 0 {
+		return nil
+	}
+	return &p.Checkpoints[len(p.Checkpoints)-1]
 }
 
 func mustHeader(s string) Header {

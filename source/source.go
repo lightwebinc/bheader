@@ -66,7 +66,7 @@ func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, 
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("%s: status %d", host(url), resp.StatusCode)
+		return nil, &statusError{host: host(url), code: resp.StatusCode}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -77,6 +77,29 @@ func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, 
 	}
 	return b, nil
 }
+
+// statusError is an answer that is not 200.
+type statusError struct {
+	host string
+	code int
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("%s: status %d", e.host, e.code) }
+
+// refusedSize reports whether err is a service refusing the request itself
+// (400, 413 or 422), which is how a service answers a count past its own
+// limit.
+func refusedSize(err error) bool {
+	var se *statusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	return se.code == http.StatusBadRequest || se.code == http.StatusRequestEntityTooLarge || se.code == http.StatusUnprocessableEntity
+}
+
+// minBatch is the smallest count a follower asks for before it takes a
+// refusal as the service's answer.
+const minBatch = 100
 
 // Chaintracks follows a service that speaks the chaintracks v2 routes:
 // another bheaderd, a chaintracks server, or a broadcaster that serves them.
@@ -94,8 +117,14 @@ type Chaintracks struct {
 	// Poll is how often the service is asked when its stream is silent or
 	// down. Zero is 30 s.
 	Poll time.Duration
-	// Batch is how many headers one request asks for. Zero is 2000.
+	// Batch is how many headers one request asks for. Zero is 2000. A
+	// service that refuses the count is asked for half, down to 100, and
+	// the count it took is kept for the requests that follow.
 	Batch uint32
+
+	// took is the count the service last accepted, when it refused Batch.
+	// Only Run's goroutine reads and writes it.
+	took uint32
 }
 
 // Name is the source's label.
@@ -147,13 +176,21 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 	if batch == 0 {
 		batch = 2000
 	}
+	if c.took != 0 && c.took < batch {
+		batch = c.took
+	}
 	var claimed uint32
 	if b, err := get(ctx, client, base+"/height", 4096); err == nil {
+		// {"height"} as this daemon answers it, or the same inside the
+		// {"status", "value"} envelope some chaintracks services use.
 		var v struct {
 			Height uint32 `json:"height"`
+			Value  struct {
+				Height uint32 `json:"height"`
+			} `json:"value"`
 		}
 		if json.Unmarshal(b, &v) == nil {
-			claimed = v.Height
+			claimed = max(v.Height, v.Value.Height)
 		}
 	}
 	from := t.Tip().Height + 1
@@ -162,9 +199,14 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 	for {
 		tip := t.Tip().Height
 		data, err := get(ctx, client, fmt.Sprintf("%s/headers?height=%d&count=%d", base, from, batch), maxBody)
+		if err != nil && refusedSize(err) && batch > minBatch {
+			batch = max(minBatch, batch/2)
+			continue
+		}
 		if err != nil {
 			return claimed, err
 		}
+		c.took = batch
 		if len(data) == 0 {
 			return claimed, nil
 		}

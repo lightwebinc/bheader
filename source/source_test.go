@@ -290,3 +290,74 @@ func TestFollowerGoesOnPastHeadersAlreadyHeld(t *testing.T) {
 		t.Fatalf("tip %d: the follower stopped at headers it already held", down.Tip().Height)
 	}
 }
+
+// TestFollowAServiceWithItsOwnLimits: a chaintracks service that refuses a
+// count past its own limit and answers /height inside a {"status", "value"}
+// envelope is followed all the same: the follower asks for less, keeps the
+// count the service took, and reads the height the service claims.
+func TestFollowAServiceWithItsOwnLimits(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := testchain.Grow(t, up, p.Genesis, 0, 700, 1)
+	inner := (&api.Server{Tracker: up}).Handler()
+	var refused, largest int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/chaintracks/v2") {
+		case "/headers":
+			n, _ := strconv.Atoi(r.URL.Query().Get("count"))
+			if n > 300 {
+				refused++
+				http.Error(w, `{"status":"error","code":"ERR_INVALID_PARAMETER"}`, http.StatusBadRequest)
+				return
+			}
+			largest = max(largest, n)
+		case "/height":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "value": map[string]uint32{"height": up.Tip().Height}})
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	down := testchain.Open(t, p)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	src := &Chaintracks{Label: "up", Base: srv.URL + "/chaintracks/v2", Poll: 20 * time.Millisecond}
+	done := make(chan struct{})
+	go func() { _ = src.Run(ctx, down); close(done) }()
+	until(t, "catch up", func() bool { return down.Tip().Hash == hs[699].Hash() })
+	until(t, "the claimed height", func() bool { return down.Stats().Sources["up"].Claimed == 700 })
+	if st := down.Stats().Sources["up"]; st.Err != "" {
+		t.Fatalf("source error %q", st.Err)
+	}
+	cancel()
+	<-done
+	// 2000, 1000 and 500 are refused once each; 250 is taken and kept.
+	if refused != 3 || largest != 250 {
+		t.Fatalf("refused %d requests, largest count taken %d; want 3 and 250", refused, largest)
+	}
+}
+
+// TestARefusalBelowTheFloorStands: a service that refuses every count is
+// not asked for ever smaller ones: the refusal is the source's error.
+func TestARefusalBelowTheFloorStands(t *testing.T) {
+	p := testchain.Params(t)
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/headers") {
+			asked = append(asked, r.URL.Query().Get("count"))
+		}
+		http.Error(w, "no", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	down := testchain.Open(t, p)
+	src := &Chaintracks{Base: srv.URL}
+	_, err := src.sync(context.Background(), srv.Client(), srv.URL, down)
+	if err == nil || !strings.Contains(err.Error(), "status 400") {
+		t.Fatalf("err = %v, want the status", err)
+	}
+	if got := strings.Join(asked, ","); got != "2000,1000,500,250,125,100" {
+		t.Fatalf("counts asked: %s", got)
+	}
+}

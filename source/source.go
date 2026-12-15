@@ -119,12 +119,44 @@ type Chaintracks struct {
 	Poll time.Duration
 	// Batch is how many headers one request asks for. Zero is 2000. A
 	// service that refuses the count is asked for half, down to 100, and
-	// the count it took is kept for the requests that follow.
+	// the smaller count is kept for Regrow.
 	Batch uint32
+	// Regrow is how long a smaller count is kept before Batch is asked for
+	// again, so one refusal does not keep the follower small for good.
+	// Zero is an hour.
+	Regrow time.Duration
 
-	// took is the count the service last accepted, when it refused Batch.
-	// Only Run's goroutine reads and writes it.
-	took uint32
+	// took is the count the service accepted after it refused a larger
+	// one, and tookAt when it refused. Only Run's goroutine uses them.
+	took   uint32
+	tookAt time.Time
+}
+
+// claimedHeight reads a /height answer: {"height": N} as this daemon
+// answers it, or a {"status", "value"} envelope whose value is that object
+// or the bare number. Anything else is 0, "not said".
+func claimedHeight(b []byte) uint32 {
+	var v struct {
+		Height uint32          `json:"height"`
+		Value  json.RawMessage `json:"value"`
+	}
+	if json.Unmarshal(b, &v) != nil {
+		return 0
+	}
+	if v.Height != 0 || len(v.Value) == 0 {
+		return v.Height
+	}
+	var obj struct {
+		Height uint32 `json:"height"`
+	}
+	if json.Unmarshal(v.Value, &obj) == nil && obj.Height != 0 {
+		return obj.Height
+	}
+	var n uint32
+	if json.Unmarshal(v.Value, &n) == nil {
+		return n
+	}
+	return 0
 }
 
 // Name is the source's label.
@@ -176,24 +208,25 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 	if batch == 0 {
 		batch = 2000
 	}
+	regrow := c.Regrow
+	if regrow == 0 {
+		regrow = time.Hour
+	}
+	if c.took != 0 && time.Since(c.tookAt) >= regrow {
+		c.took = 0
+	}
 	if c.took != 0 && c.took < batch {
 		batch = c.took
 	}
 	var claimed uint32
 	if b, err := get(ctx, client, base+"/height", 4096); err == nil {
-		// {"height"} as this daemon answers it, or the same inside the
-		// {"status", "value"} envelope some chaintracks services use.
-		var v struct {
-			Height uint32 `json:"height"`
-			Value  struct {
-				Height uint32 `json:"height"`
-			} `json:"value"`
-		}
-		if json.Unmarshal(b, &v) == nil {
-			claimed = max(v.Height, v.Value.Height)
-		}
+		claimed = claimedHeight(b)
 	}
 	from := t.Tip().Height + 1
+	// Caught up with what the service says it has: nothing to ask for.
+	if claimed != 0 && from > claimed {
+		return claimed, nil
+	}
 	back := uint32(0)
 	idle, again := 0, false
 	for {
@@ -201,12 +234,12 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 		data, err := get(ctx, client, fmt.Sprintf("%s/headers?height=%d&count=%d", base, from, batch), maxBody)
 		if err != nil && refusedSize(err) && batch > minBatch {
 			batch = max(minBatch, batch/2)
+			c.took, c.tookAt = batch, time.Now()
 			continue
 		}
 		if err != nil {
 			return claimed, err
 		}
-		c.took = batch
 		if len(data) == 0 {
 			return claimed, nil
 		}

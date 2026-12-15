@@ -22,7 +22,7 @@ it is.
 | Kind | URL | What it is |
 | --- | --- | --- |
 | `bulk` | a folder | an index, `<network>NetBlockHeaders.json`, and the header files it lists. Read once at start: a tracker with nothing catches up in seconds. The services are followed beside it from the start, so a bulk source that is slow or down holds nothing back |
-| `chaintracks` | the base of the chaintracks v2 routes | another `bheaderd`, a chaintracks server, or a broadcaster that serves them. Followed for as long as the process runs: its tip stream, and a poll every 30 seconds. Headers are asked for 2,000 at a time; a service that refuses that count is asked for half, down to 100 |
+| `chaintracks` | the base of the chaintracks v2 routes | another `bheaderd`, a chaintracks server, or a broadcaster that serves them. Followed for as long as the process runs: its tip stream, and a poll every 30 seconds. Headers are asked for 2,000 at a time; a service that refuses that count is asked for half, down to 100, and for the full count again an hour later |
 
 Give more than one, of more than one kind, run by different parties. A
 source is named in `/v1/sources` and the metrics by its kind; a second of

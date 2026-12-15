@@ -23,8 +23,11 @@ it is.
 | --- | --- | --- |
 | `bulk` | a folder | an index, `<network>NetBlockHeaders.json`, and the header files it lists. Read once at start: a tracker with nothing catches up in seconds. The services are followed beside it from the start, so a bulk source that is slow or down holds nothing back |
 | `chaintracks` | the base of the chaintracks v2 routes | another `bheaderd`, a chaintracks server, or a broadcaster that serves them. Followed for as long as the process runs: its tip stream, and a poll every 30 seconds. Headers are asked for 2,000 at a time; a service that refuses that count is asked for half, down to 100, and for the full count again an hour later |
+| `woc` | the WhatsOnChain API's base for one network, `https://api.whatsonchain.com/v1/bsv/main` (or `.../test`) | the API of an operator that runs nodes of its own and serves no chaintracks routes. Polled every 30 seconds for its newest 100 headers; when those do not connect to what is held, its listed header files (`/block/headers/resources`) are read from the tip up, one request each 400 ms, within the API's limit for callers without a key; a file answered `429` is asked again after a wait that doubles, six times at most. A file named outside the API's own folder is not fetched |
 
-Give more than one, of more than one kind, run by different parties. A
+Give more than one, of more than one kind, run by different parties.
+A party is independent of another when its headers reach it by another
+path: from nodes of its own, not from the same service relabeled. A
 source is named in `/v1/sources` and the metrics by its kind; a second of
 the same kind is `chaintracks-2`, and so on.
 

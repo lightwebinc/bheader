@@ -137,6 +137,27 @@ func TestArguments(t *testing.T) {
 	}
 }
 
+// TestSourceKinds: every kind is taken, a second of one kind is numbered,
+// and the bulk sources are kept apart from the followed ones.
+func TestSourceKinds(t *testing.T) {
+	bulk, follow, err := parseSources([]string{
+		"bulk=https://bulk.example.net/blockheaders",
+		"chaintracks=https://a.example.net/chaintracks/v2",
+		"chaintracks=https://b.example.net/v2",
+		"woc=https://woc.example.net/v1/bsv/main",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, s := range append(bulk, follow...) {
+		names = append(names, s.Name())
+	}
+	if len(bulk) != 1 || strings.Join(names, " ") != "bulk chaintracks chaintracks-2 woc" {
+		t.Fatalf("bulk %d, names %v", len(bulk), names)
+	}
+}
+
 // TestClearSocket: only a socket nobody answers on is removed.
 func TestClearSocket(t *testing.T) {
 	dir := t.TempDir()

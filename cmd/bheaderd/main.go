@@ -4,7 +4,8 @@
 //
 //	bheaderd -network main -dir /var/lib/bheader \
 //	    -source bulk=https://example.net/blockheaders \
-//	    -source chaintracks=https://example.net/chaintracks/v2
+//	    -source chaintracks=https://example.net/chaintracks/v2 \
+//	    -source woc=https://api.whatsonchain.com/v1/bsv/main
 //
 // It takes headers from the sources it is given, checks every one itself
 // (work, the difficulty rule, the release's checkpoint), keeps the chain
@@ -74,7 +75,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	socket := fs.String("socket", "", "a Unix socket to serve on as well")
 	cors := fs.String("cors", "", "send this Access-Control-Allow-Origin (usually *), for a wallet in a browser")
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one)")
+	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one), woc (the WhatsOnChain API for one network)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -283,8 +284,10 @@ func parseSources(srcs []string) (bulk, follow []source.Source, err error) {
 			bulk = append(bulk, &source.Bulk{Label: label, Base: url})
 		case "chaintracks":
 			follow = append(follow, &source.Chaintracks{Label: label, Base: url})
+		case "woc":
+			follow = append(follow, &source.WhatsOnChain{Label: label, Base: url})
 		default:
-			return nil, nil, fmt.Errorf("-source %q: the kinds are bulk and chaintracks", s)
+			return nil, nil, fmt.Errorf("-source %q: the kinds are bulk, chaintracks and woc", s)
 		}
 	}
 	return bulk, follow, nil

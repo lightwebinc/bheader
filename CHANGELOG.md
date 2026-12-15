@@ -12,7 +12,9 @@ until 1.0, a minor release may change the flags.
   runs nodes of its own and serves no chaintracks routes, so a host can now
   follow one more independent party. It is polled for the newest headers
   and catches up from the API's listed header files when it is further
-  behind than they reach.
+  behind than they reach, reading no more files and bytes than the
+  heights it can be missing need, and asking for the file list less
+  often after a catch-up that failed.
 
 ## 0.1.3 - 2026-12-15
 

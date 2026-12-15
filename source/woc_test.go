@@ -27,6 +27,7 @@ type wocServer struct {
 	asked map[string]int
 	list  func(base string) []string // nil lists the chain's files
 	busy  int                        // file requests to answer 429 first
+	fat   int                        // >0: every file is this many zero bytes
 	srv   *httptest.Server
 }
 
@@ -102,6 +103,10 @@ func (w *wocServer) serve(rw http.ResponseWriter, r *http.Request) {
 		if w.busy > 0 {
 			w.busy--
 			http.Error(rw, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		if w.fat > 0 {
+			_, _ = rw.Write(make([]byte, w.fat))
 			return
 		}
 		first, end, ok := wocRange(name)
@@ -251,5 +256,93 @@ func TestWhatsOnChainWaitsWhenAskedTooOften(t *testing.T) {
 	_, err = (&WhatsOnChain{Pace: time.Microsecond}).sync(context.Background(), api.srv.Client(), api.base(), tr)
 	if err == nil || !strings.Contains(err.Error(), "status 429") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// files is how many listed files the server was asked for.
+func (w *wocServer) files() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for name, c := range w.asked {
+		if _, _, ok := wocRange(name); ok {
+			n += c
+		}
+	}
+	return n
+}
+
+// TestWhatsOnChainCatchUpIsBounded: a file list longer than the heights
+// the tracker can be missing is read up to the bound only, in files and in
+// bytes.
+func TestWhatsOnChainCatchUpIsBounded(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := append([]chain.Header{p.Genesis}, testchain.Grow(t, up, p.Genesis, 0, 250, 1)...)
+	// Ten blocks' time after the tracker's tip (genesis): at most
+	// 4*10+4000 headers are missing, 2 files of 2000 and 8 more.
+	at := func() time.Time { return time.Unix(testchain.T0+10*600, 0) }
+
+	api := newWocServer(t, hs)
+	tr := testchain.Open(t, p)
+	_, err := (&WhatsOnChain{Pace: time.Microsecond, now: at}).sync(context.Background(), api.srv.Client(), api.base(), tr)
+	if err == nil || !strings.Contains(err.Error(), "more than 10 files") {
+		t.Fatalf("got %v", err)
+	}
+	if api.files() != 10 || tr.Tip().Height != 49 {
+		t.Fatalf("%d files read, tip %d", api.files(), tr.Tip().Height)
+	}
+
+	// One file larger than the whole budget, (4040+2000)*80 bytes, is cut
+	// off at the budget.
+	api = newWocServer(t, hs)
+	api.fat = 600_000
+	tr = testchain.Open(t, p)
+	_, err = (&WhatsOnChain{Pace: time.Microsecond, now: at}).sync(context.Background(), api.srv.Client(), api.base(), tr)
+	if err == nil || !strings.Contains(err.Error(), "answer over 483200 bytes") {
+		t.Fatalf("got %v", err)
+	}
+	if api.files() != 1 {
+		t.Fatalf("%d files read", api.files())
+	}
+}
+
+// TestWhatsOnChainFailedCatchUpBacksOff: a tracker on a branch deeper than
+// the newest headers reach, which the files do not bring back, asks for
+// the file list again after a minute, then two, not at every poll.
+func TestWhatsOnChainFailedCatchUpBacksOff(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := append([]chain.Header{p.Genesis}, testchain.Grow(t, up, p.Genesis, 0, 150, 1)...)
+	api := newWocServer(t, hs)
+	tr := testchain.Open(t, p)
+	testchain.Grow(t, tr, p.Genesis, 0, 200, 2)
+
+	now := time.Unix(testchain.T0+201*600, 0)
+	w := &WhatsOnChain{Pace: time.Microsecond, now: func() time.Time { return now }}
+	poll := func(want int) {
+		t.Helper()
+		if _, err := w.sync(context.Background(), api.srv.Client(), api.base(), tr); err == nil {
+			t.Fatal("a branch that does not connect was accepted")
+		}
+		if got := api.count("resources"); got != want {
+			t.Fatalf("the file list was asked %d times, want %d", got, want)
+		}
+	}
+	poll(1)
+	poll(1)
+	now = now.Add(61 * time.Second)
+	poll(2)
+	now = now.Add(61 * time.Second)
+	poll(2)
+	now = now.Add(60 * time.Second)
+	poll(3)
+	// Five polls for the newest headers, and the newest file of each of
+	// the three catch-ups.
+	if api.count("latest") != 8 {
+		t.Fatalf("the newest headers were asked %d times", api.count("latest"))
+	}
+	if tr.Tip().Height != 200 {
+		t.Fatalf("tip %d", tr.Tip().Height)
 	}
 }

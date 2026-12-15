@@ -18,6 +18,27 @@ import (
 // refuses a count of 100 or more.
 const wocLatest = 99
 
+// A catch-up reads at most the files and bytes the heights it can be
+// missing need. Those are reckoned from the time in the tracker's tip: four
+// times the blocks ten-minute spacing gives since then, plus wocSlack
+// headers, in files of at least wocFile headers, and wocFiles files more.
+// It stops a broken or hostile file list from making the host download
+// without end.
+const (
+	wocSlack = 4000
+	wocFile  = 2000
+	wocFiles = 8
+)
+
+// A catch-up that fails (the listed files do not connect, a gap, a refusal)
+// is not tried again at every poll: the file list is asked again after
+// wocRetry, then twice as long each time up to wocRetryMax. The newest
+// headers are still asked for at every poll.
+const (
+	wocRetry    = time.Minute
+	wocRetryMax = 16 * time.Minute
+)
+
 // WhatsOnChain follows the WhatsOnChain API, which runs nodes of its own and
 // serves headers in two forms: the newest at
 // <Base>/block/headers/latest?count=N, and every height in files listed at
@@ -28,11 +49,17 @@ const wocLatest = 99
 // Each poll asks for the newest headers only. When they do not connect to
 // what the tracker holds, the tracker is further behind than they reach,
 // and the listed files are read from the tracker's tip up.
+//
+// A listed file is fetched only from the folder Base names, compared as
+// text: Base must be spelled as the API spells its own file URLs (scheme,
+// host and path, for example https://api.whatsonchain.com/v1/bsv/main), or
+// every file is refused as outside it.
 type WhatsOnChain struct {
 	// Label is the source's name. Empty is "woc".
 	Label string
 	// Base is the API's base for one network, for example
-	// https://api.whatsonchain.com/v1/bsv/main.
+	// https://api.whatsonchain.com/v1/bsv/main, spelled as the API spells
+	// the file URLs it lists.
 	Base string
 	// Client makes the requests. Nil is a client with a 5 min timeout (a
 	// file is up to 10,001 headers).
@@ -44,6 +71,20 @@ type WhatsOnChain struct {
 	// second). Zero is 400 ms. A file the API answers 429 for is asked
 	// again after 5 Paces, then twice as long each time, six times at most.
 	Pace time.Duration
+
+	// now is the clock; nil is time.Now. retryAt and retry are when a
+	// failed catch-up may be tried again and the wait after the next
+	// failure. Only Run's goroutine uses them.
+	now     func() time.Time
+	retryAt time.Time
+	retry   time.Duration
+}
+
+func (w *WhatsOnChain) clock() time.Time {
+	if w.now != nil {
+		return w.now()
+	}
+	return time.Now()
 }
 
 // Name is the source's label.
@@ -94,10 +135,23 @@ func (w *WhatsOnChain) sync(ctx context.Context, client *http.Client, base strin
 	}
 	n, _, err := t.OfferAll(data, w.Name())
 	if errors.Is(err, tracker.ErrOrphan) && n == 0 {
-		if err := w.catchUp(ctx, client, base, t); err != nil {
+		if now := w.clock(); now.Before(w.retryAt) {
+			return 0, fmt.Errorf("the newest headers do not connect; the file list is asked again after %s", w.retryAt.UTC().Format(time.RFC3339))
+		}
+		err = w.catchUp(ctx, client, base, t)
+		if err == nil {
+			_, _, err = t.OfferAll(data, w.Name())
+		}
+		if err != nil && ctx.Err() == nil {
+			w.retry = min(max(2*w.retry, wocRetry), wocRetryMax)
+			w.retryAt = w.clock().Add(w.retry)
+		}
+		if err != nil && !errors.Is(err, tracker.ErrOrphan) {
 			return 0, err
 		}
-		_, _, err = t.OfferAll(data, w.Name())
+	}
+	if err == nil {
+		w.retry, w.retryAt = 0, time.Time{}
 	}
 	if err != nil {
 		return 0, fmt.Errorf("a header was refused (%s)", tracker.Reason(err))
@@ -148,6 +202,14 @@ func (w *WhatsOnChain) catchUp(ctx context.Context, client *http.Client, base st
 	// A listed file is fetched from the API's own folder only: the list is
 	// the source's answer, and it does not choose where this host connects.
 	folder := base + "/block/headers/"
+	tip := t.Tip()
+	since := int64(0)
+	if at := int64(tip.Header.Time()); w.clock().Unix() > at {
+		since = w.clock().Unix() - at
+	}
+	need := uint64(since)/600*4 + wocSlack
+	maxFiles, budget := need/wocFile+wocFiles, (need+wocFile)*chain.Size
+	files := uint64(0)
 	for _, f := range index.Files {
 		name, inFolder := strings.CutPrefix(f, folder)
 		if !inFolder || name == "" || strings.ContainsAny(name, "/\\#") {
@@ -161,10 +223,15 @@ func (w *WhatsOnChain) catchUp(ctx context.Context, client *http.Client, base st
 		if ranged && first > next {
 			return fmt.Errorf("%s: the file list skips from height %d to %d", host(base), next, first)
 		}
-		data, err := w.file(ctx, client, f, pace)
+		if files == maxFiles || budget == 0 {
+			return fmt.Errorf("%s: the file list asks for more than %d files or %d bytes from height %d", host(base), maxFiles, (need+wocFile)*chain.Size, next)
+		}
+		files++
+		data, err := w.file(ctx, client, f, pace, int64(min(budget, maxBody)))
 		if err != nil {
 			return err
 		}
+		budget -= uint64(len(data))
 		skip := 0
 		if ranged {
 			skip = int(next-first) * chain.Size
@@ -181,7 +248,7 @@ func (w *WhatsOnChain) catchUp(ctx context.Context, client *http.Client, base st
 
 // file fetches one listed file after a pace, and again, waiting longer each
 // time, while the API answers that it is asked too often.
-func (w *WhatsOnChain) file(ctx context.Context, client *http.Client, url string, pace time.Duration) ([]byte, error) {
+func (w *WhatsOnChain) file(ctx context.Context, client *http.Client, url string, pace time.Duration, limit int64) ([]byte, error) {
 	wait := pace
 	for tries := 0; ; tries++ {
 		select {
@@ -189,7 +256,7 @@ func (w *WhatsOnChain) file(ctx context.Context, client *http.Client, url string
 			return nil, ctx.Err()
 		case <-time.After(wait):
 		}
-		data, err := get(ctx, client, url, maxBody)
+		data, err := get(ctx, client, url, limit)
 		var se *statusError
 		if err == nil || !errors.As(err, &se) || se.code != http.StatusTooManyRequests || tries == 6 {
 			return data, err

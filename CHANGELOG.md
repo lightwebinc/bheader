@@ -5,6 +5,17 @@ until 1.0, a minor release may change the flags.
 
 ## Unreleased
 
+### Fixed
+
+- A chaintracks service that refuses a request for 2,000 headers (some
+  answer `400` past 1,000) is asked for half, down to 100, and the count it
+  took is kept for an hour, then the full count is tried again; such a
+  service was never followed. The height it claims is also read when
+  `/height` answers inside a `{"status", "value"}` envelope, the value an
+  object or a number.
+- A follower that holds the height its service claims asks for no headers:
+  a round is one `/height` request.
+
 ## 0.1.1 - 2026-12-08
 
 ### Fixed

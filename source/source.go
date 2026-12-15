@@ -66,7 +66,7 @@ func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, 
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("%s: status %d", host(url), resp.StatusCode)
+		return nil, &statusError{host: host(url), code: resp.StatusCode}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -77,6 +77,29 @@ func get(ctx context.Context, c *http.Client, url string, limit int64) ([]byte, 
 	}
 	return b, nil
 }
+
+// statusError is an answer that is not 200.
+type statusError struct {
+	host string
+	code int
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("%s: status %d", e.host, e.code) }
+
+// refusedSize reports whether err is a service refusing the request itself
+// (400, 413 or 422), which is how a service answers a count past its own
+// limit.
+func refusedSize(err error) bool {
+	var se *statusError
+	if !errors.As(err, &se) {
+		return false
+	}
+	return se.code == http.StatusBadRequest || se.code == http.StatusRequestEntityTooLarge || se.code == http.StatusUnprocessableEntity
+}
+
+// minBatch is the smallest count a follower asks for before it takes a
+// refusal as the service's answer.
+const minBatch = 100
 
 // Chaintracks follows a service that speaks the chaintracks v2 routes:
 // another bheaderd, a chaintracks server, or a broadcaster that serves them.
@@ -94,8 +117,46 @@ type Chaintracks struct {
 	// Poll is how often the service is asked when its stream is silent or
 	// down. Zero is 30 s.
 	Poll time.Duration
-	// Batch is how many headers one request asks for. Zero is 2000.
+	// Batch is how many headers one request asks for. Zero is 2000. A
+	// service that refuses the count is asked for half, down to 100, and
+	// the smaller count is kept for Regrow.
 	Batch uint32
+	// Regrow is how long a smaller count is kept before Batch is asked for
+	// again, so one refusal does not keep the follower small for good.
+	// Zero is an hour.
+	Regrow time.Duration
+
+	// took is the count the service accepted after it refused a larger
+	// one, and tookAt when it refused. Only Run's goroutine uses them.
+	took   uint32
+	tookAt time.Time
+}
+
+// claimedHeight reads a /height answer: {"height": N} as this daemon
+// answers it, or a {"status", "value"} envelope whose value is that object
+// or the bare number. Anything else is 0, "not said".
+func claimedHeight(b []byte) uint32 {
+	var v struct {
+		Height uint32          `json:"height"`
+		Value  json.RawMessage `json:"value"`
+	}
+	if json.Unmarshal(b, &v) != nil {
+		return 0
+	}
+	if v.Height != 0 || len(v.Value) == 0 {
+		return v.Height
+	}
+	var obj struct {
+		Height uint32 `json:"height"`
+	}
+	if json.Unmarshal(v.Value, &obj) == nil && obj.Height != 0 {
+		return obj.Height
+	}
+	var n uint32
+	if json.Unmarshal(v.Value, &n) == nil {
+		return n
+	}
+	return 0
 }
 
 // Name is the source's label.
@@ -147,21 +208,35 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 	if batch == 0 {
 		batch = 2000
 	}
+	regrow := c.Regrow
+	if regrow == 0 {
+		regrow = time.Hour
+	}
+	if c.took != 0 && time.Since(c.tookAt) >= regrow {
+		c.took = 0
+	}
+	if c.took != 0 && c.took < batch {
+		batch = c.took
+	}
 	var claimed uint32
 	if b, err := get(ctx, client, base+"/height", 4096); err == nil {
-		var v struct {
-			Height uint32 `json:"height"`
-		}
-		if json.Unmarshal(b, &v) == nil {
-			claimed = v.Height
-		}
+		claimed = claimedHeight(b)
 	}
 	from := t.Tip().Height + 1
+	// Caught up with what the service says it has: nothing to ask for.
+	if claimed != 0 && from > claimed {
+		return claimed, nil
+	}
 	back := uint32(0)
 	idle, again := 0, false
 	for {
 		tip := t.Tip().Height
 		data, err := get(ctx, client, fmt.Sprintf("%s/headers?height=%d&count=%d", base, from, batch), maxBody)
+		if err != nil && refusedSize(err) && batch > minBatch {
+			batch = max(minBatch, batch/2)
+			c.took, c.tookAt = batch, time.Now()
+			continue
+		}
 		if err != nil {
 			return claimed, err
 		}

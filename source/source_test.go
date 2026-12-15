@@ -290,3 +290,177 @@ func TestFollowerGoesOnPastHeadersAlreadyHeld(t *testing.T) {
 		t.Fatalf("tip %d: the follower stopped at headers it already held", down.Tip().Height)
 	}
 }
+
+// TestFollowAServiceWithItsOwnLimits: a chaintracks service that refuses a
+// count past its own limit and answers /height inside a {"status", "value"}
+// envelope is followed all the same: the follower asks for less, keeps the
+// count the service took, and reads the height the service claims.
+func TestFollowAServiceWithItsOwnLimits(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := testchain.Grow(t, up, p.Genesis, 0, 700, 1)
+	inner := (&api.Server{Tracker: up}).Handler()
+	var refused, largest int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch strings.TrimPrefix(r.URL.Path, "/chaintracks/v2") {
+		case "/headers":
+			n, _ := strconv.Atoi(r.URL.Query().Get("count"))
+			if n > 300 {
+				refused++
+				http.Error(w, `{"status":"error","code":"ERR_INVALID_PARAMETER"}`, http.StatusBadRequest)
+				return
+			}
+			largest = max(largest, n)
+		case "/height":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "value": map[string]uint32{"height": up.Tip().Height}})
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	down := testchain.Open(t, p)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	src := &Chaintracks{Label: "up", Base: srv.URL + "/chaintracks/v2", Poll: 20 * time.Millisecond}
+	done := make(chan struct{})
+	go func() { _ = src.Run(ctx, down); close(done) }()
+	until(t, "catch up", func() bool { return down.Tip().Hash == hs[699].Hash() })
+	until(t, "the claimed height", func() bool { return down.Stats().Sources["up"].Claimed == 700 })
+	if st := down.Stats().Sources["up"]; st.Err != "" {
+		t.Fatalf("source error %q", st.Err)
+	}
+	cancel()
+	<-done
+	// 2000, 1000 and 500 are refused once each; 250 is taken and kept.
+	if refused != 3 || largest != 250 || src.took != 250 {
+		t.Fatalf("refused %d requests, largest count taken %d; want 3 and 250", refused, largest)
+	}
+}
+
+// TestARefusalBelowTheFloorStands: a service that refuses every count is
+// not asked for ever smaller ones: the refusal is the source's error.
+func TestARefusalBelowTheFloorStands(t *testing.T) {
+	p := testchain.Params(t)
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/headers") {
+			asked = append(asked, r.URL.Query().Get("count"))
+		}
+		http.Error(w, "no", http.StatusBadRequest)
+	}))
+	defer srv.Close()
+	down := testchain.Open(t, p)
+	src := &Chaintracks{Base: srv.URL}
+	_, err := src.sync(context.Background(), srv.Client(), srv.URL, down)
+	if err == nil || !strings.Contains(err.Error(), "status 400") {
+		t.Fatalf("err = %v, want the status", err)
+	}
+	if got := strings.Join(asked, ","); got != "2000,1000,500,250,125,100" {
+		t.Fatalf("counts asked: %s", got)
+	}
+}
+
+// TestTheCountGrowsBack: a refusal is not for ever. After Regrow the
+// follower asks for the full count again, so a service that refused once
+// (or raised its limit) is not left on small requests.
+func TestTheCountGrowsBack(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := testchain.Grow(t, up, p.Genesis, 0, 30, 1)
+	inner := (&api.Server{Tracker: up}).Handler()
+	limit := 300
+	var asked []int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/headers") {
+			n, _ := strconv.Atoi(r.URL.Query().Get("count"))
+			asked = append(asked, n)
+			if n > limit {
+				http.Error(w, "too many", http.StatusBadRequest)
+				return
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	down := testchain.Open(t, p)
+	src := &Chaintracks{Base: srv.URL + "/chaintracks/v2", Regrow: time.Hour}
+	ctx := context.Background()
+	if _, err := src.sync(ctx, srv.Client(), src.Base, down); err != nil || down.Tip().Hash != hs[29].Hash() {
+		t.Fatalf("first round: err %v", err)
+	}
+	// Inside Regrow the smaller count is kept: no refused request.
+	more := testchain.Grow(t, up, hs[29], 30, 1, 1)
+	asked = nil
+	if _, err := src.sync(ctx, srv.Client(), src.Base, down); err != nil || down.Tip().Hash != more[0].Hash() {
+		t.Fatalf("second round: err %v", err)
+	}
+	if len(asked) == 0 || asked[0] != 250 {
+		t.Fatalf("inside Regrow the follower asked %v, want 250 first", asked)
+	}
+	// Past Regrow, with the limit gone, the full count is asked and kept.
+	limit = 1 << 30
+	src.tookAt = time.Now().Add(-2 * time.Hour)
+	testchain.Grow(t, up, more[0], 31, 1, 1)
+	asked = nil
+	if _, err := src.sync(ctx, srv.Client(), src.Base, down); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) == 0 || asked[0] != 2000 || src.took != 0 {
+		t.Fatalf("past Regrow the follower asked %v (took %d), want 2000 first and nothing kept", asked, src.took)
+	}
+}
+
+// TestACaughtUpFollowerAsksForNoHeaders: when the service claims a height
+// the tracker already holds, a round is the one /height request.
+func TestACaughtUpFollowerAsksForNoHeaders(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := testchain.Grow(t, up, p.Genesis, 0, 5, 1)
+	inner := (&api.Server{Tracker: up}).Handler()
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, strings.TrimPrefix(r.URL.Path, "/chaintracks/v2"))
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	down := testchain.Open(t, p)
+	src := &Chaintracks{Base: srv.URL + "/chaintracks/v2"}
+	ctx := context.Background()
+	if _, err := src.sync(ctx, srv.Client(), src.Base, down); err != nil || down.Tip().Hash != hs[4].Hash() {
+		t.Fatalf("catch up: err %v", err)
+	}
+	paths = nil
+	claimed, err := src.sync(ctx, srv.Client(), src.Base, down)
+	if err != nil || claimed != 5 {
+		t.Fatalf("claimed %d, err %v", claimed, err)
+	}
+	if strings.Join(paths, ",") != "/height" {
+		t.Fatalf("a caught-up round asked %v, want /height alone", paths)
+	}
+	// A new header is still fetched.
+	h6 := testchain.Grow(t, up, hs[4], 5, 1, 1)[0]
+	if _, err := src.sync(ctx, srv.Client(), src.Base, down); err != nil || down.Tip().Hash != h6.Hash() {
+		t.Fatalf("the next header was not followed: err %v", err)
+	}
+}
+
+// TestClaimedHeightForms: the forms of a /height answer.
+func TestClaimedHeightForms(t *testing.T) {
+	for in, want := range map[string]uint32{
+		`{"height":7}`: 7,
+		`{"status":"success","value":{"height":8}}`:  8,
+		`{"status":"success","value":9}`:             9,
+		`{"status":"success","value":"10"}`:          0,
+		`{"status":"error","code":"x","value":null}`: 0,
+		`{"status":"success","value":[1]}`:           0,
+		`{"status":"success","value":{"height":-1}}`: 0,
+		`not json`: 0,
+		`{}`:       0,
+	} {
+		if got := claimedHeight([]byte(in)); got != want {
+			t.Errorf("claimedHeight(%s) = %d, want %d", in, got, want)
+		}
+	}
+}

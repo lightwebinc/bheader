@@ -3,7 +3,7 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the flags.
 
-## Unreleased
+## 0.2.0 - 2026-12-15
 
 ### Added
 

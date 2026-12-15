@@ -5,6 +5,8 @@ until 1.0, a minor release may change the flags.
 
 ## Unreleased
 
+## 0.1.3 - 2026-12-15
+
 ### Fixed
 
 - A chaintracks service that refuses a request for 2,000 headers (some

@@ -5,7 +5,8 @@
 //	bheaderd -network main -dir /var/lib/bheader \
 //	    -source bulk=https://example.net/blockheaders \
 //	    -source chaintracks=https://example.net/chaintracks/v2 \
-//	    -source woc=https://api.whatsonchain.com/v1/bsv/main
+//	    -source woc=https://api.whatsonchain.com/v1/bsv/main \
+//	    -source teranode=http://teranode.example.net:8090/api/v1
 //
 // It takes headers from the sources it is given, checks every one itself
 // (work, the difficulty rule, the release's checkpoint), keeps the chain
@@ -75,7 +76,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	socket := fs.String("socket", "", "a Unix socket to serve on as well")
 	cors := fs.String("cors", "", "send this Access-Control-Allow-Origin (usually *), for a wallet in a browser")
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one), woc (the WhatsOnChain API for one network)")
+	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one), woc (the WhatsOnChain API for one network), teranode (a Teranode node's asset service, .../api/v1)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -286,8 +287,10 @@ func parseSources(srcs []string) (bulk, follow []source.Source, err error) {
 			follow = append(follow, &source.Chaintracks{Label: label, Base: url})
 		case "woc":
 			follow = append(follow, &source.WhatsOnChain{Label: label, Base: url})
+		case "teranode":
+			follow = append(follow, &source.Teranode{Label: label, Base: url})
 		default:
-			return nil, nil, fmt.Errorf("-source %q: the kinds are bulk, chaintracks and woc", s)
+			return nil, nil, fmt.Errorf("-source %q: the kinds are bulk, chaintracks, woc and teranode", s)
 		}
 	}
 	return bulk, follow, nil

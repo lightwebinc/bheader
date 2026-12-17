@@ -291,6 +291,44 @@ func TestFollowerGoesOnPastHeadersAlreadyHeld(t *testing.T) {
 	}
 }
 
+// TestAFollowerSkipsWhatAnotherSourceBrought: a tracker that another
+// source (the bulk files) brings to the tip while a follower walks up from
+// below is not walked through header by header: the follower asks on from
+// the tip. Seen on mainnet: each chaintracks source of an empty tracker
+// asked for the whole chain, 1,000 headers a request, after the bulk files
+// had brought every one.
+func TestAFollowerSkipsWhatAnotherSourceBrought(t *testing.T) {
+	p := testchain.Params(t)
+	up := testchain.Open(t, p)
+	hs := testchain.Grow(t, up, p.Genesis, 0, 40, 1)
+	down := testchain.Open(t, p)
+	inner := (&api.Server{Tracker: up}).Handler()
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/headers") {
+			asked++
+			// While the first answer is on its way, the bulk files bring
+			// the whole chain.
+			if asked == 1 {
+				for _, h := range hs {
+					if _, err := down.Offer(h, "bulk"); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	claimed, err := (&Chaintracks{Batch: 4}).sync(context.Background(), srv.Client(), srv.URL+"/chaintracks/v2", down)
+	if err != nil || claimed != 40 || down.Tip().Hash != hs[39].Hash() {
+		t.Fatalf("claimed %d, tip %d, err %v", claimed, down.Tip().Height, err)
+	}
+	if asked != 1 {
+		t.Fatalf("asked for headers %d times; want 1, then on from the tip", asked)
+	}
+}
+
 // TestFollowAServiceWithItsOwnLimits: a chaintracks service that refuses a
 // count past its own limit and answers /height inside a {"status", "value"}
 // envelope is followed all the same: the follower asks for less, keeps the

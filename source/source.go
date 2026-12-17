@@ -290,6 +290,19 @@ func (c *Chaintracks) sync(ctx context.Context, client *http.Client, base string
 			idle = 0
 		}
 		from += uint32(n) //nolint:gosec // at most a batch
+		// Another source, the bulk files above all, has brought the tracker
+		// past this answer along the same chain: ask on from the tracker's
+		// tip, not through headers it holds. Only where the answer's last
+		// header is on the tracker's best chain, and not while asking from
+		// further back for where a branch leaves it.
+		if fresh == 0 && back == 0 {
+			last := chain.Header(data[(n-1)*chain.Size : n*chain.Size])
+			if now := t.Tip().Height; from <= now {
+				if in, ok := t.ByHeight(from - 1); ok && in.Hash == last.Hash() {
+					from = now + 1
+				}
+			}
+		}
 		if claimed != 0 && from > claimed {
 			return claimed, nil
 		}

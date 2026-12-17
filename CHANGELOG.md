@@ -3,6 +3,19 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the flags.
 
+## 0.2.1 - 2026-12-17
+
+### Fixed
+
+- A `chaintracks` source of a tracker that another source has brought
+  past it asks on from the tip, where it asked through every header the
+  tracker already held: on mainnet, from an empty directory, each such
+  source read the whole chain (about 980,000 headers, 1,000 to 2,000 a
+  request) after the bulk files had brought every one, and showed a
+  claimed height of 0 until it was done. It now skips only where the last
+  header it read is on the tracker's best chain; a service on a branch is
+  walked as before.
+
 ## 0.2.0 - 2026-12-15
 
 ### Added

@@ -3,6 +3,19 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the flags.
 
+## 0.3.0 - 2026-12-17
+
+### Added
+
+- A source kind, `teranode`: a Teranode node's asset service
+  (`-source teranode=http://<node>:8090/api/v1`). It asks the node for its
+  best header and, while the tracker does not hold it, for the headers from
+  the common ancestor of the two chains up to it, naming the tracker's chain
+  by a block locator, so a tracker behind the node and one on a branch are
+  both brought onto the node's chain. Proven against the lab's Teranode
+  (v0.16.1): from nothing to the regtest chain's 15,186 headers, then each
+  new block, with the same tip as a daemon following the broadcaster.
+
 ## 0.2.1 - 2026-12-17
 
 ### Fixed

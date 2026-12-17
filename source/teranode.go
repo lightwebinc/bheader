@@ -23,7 +23,10 @@ import (
 // to that header (headers_from_common_ancestor), naming the tracker's chain
 // by a block locator. The answer starts at the ancestor, oldest first, so a
 // tracker on a branch is brought onto the node's chain the same way as one
-// that is merely behind.
+// that is merely behind. A fork longer than one answer is read on from the
+// last header of the previous answer, which is named first in the next
+// locator: the tracker keeps such a fork on a branch until it has more work,
+// and the best chain alone would name the ancestor again.
 type Teranode struct {
 	// Label is the source's name. Empty is "teranode".
 	Label string
@@ -83,7 +86,7 @@ type best struct {
 
 // teranodeRounds bounds the requests of one round, so a node that keeps
 // answering with something new cannot hold the source in one round for
-// ever. At 2000 a request it is 2,000,000 headers.
+// ever: 1,000 requests of Batch headers each (2,000,000 at the default).
 const teranodeRounds = 1000
 
 // sync brings the tracker up to the node's best header, and returns the
@@ -105,11 +108,16 @@ func (s *Teranode) sync(ctx context.Context, client *http.Client, base string, t
 	if batch == 0 {
 		batch = 2000
 	}
+	// last is the last header of the previous answer: where a fork longer
+	// than one answer is read on from.
+	var last string
 	for range teranodeRounds {
-		if _, ok := t.ByHash(target); ok {
+		// Held on the best chain, or on a branch with less work (a node
+		// that follows a weaker chain): nothing more to offer.
+		if t.Holds(target) {
 			return top.Height, nil
 		}
-		url := fmt.Sprintf("%s/headers_from_common_ancestor/%s?block_locator_hashes=%s&n=%d", base, target, locator(t), batch)
+		url := fmt.Sprintf("%s/headers_from_common_ancestor/%s?block_locator_hashes=%s%s&n=%d", base, target, last, locator(t), batch)
 		data, err := get(ctx, client, url, maxBody)
 		if err != nil && refusedSize(err) && batch > minBatch {
 			batch = max(minBatch, batch/2)
@@ -125,10 +133,12 @@ func (s *Teranode) sync(ctx context.Context, client *http.Client, base string, t
 		if err != nil {
 			return top.Height, fmt.Errorf("a header was refused (%s)", tracker.Reason(err))
 		}
+		end := chain.Header(data[len(data)-chain.Size:])
+		last = end.Hash().String()
 		// Nothing new, and still not at the node's header: the node keeps
 		// answering with headers already held. Left until the next round.
 		if fresh == 0 {
-			if _, ok := t.ByHash(target); ok {
+			if t.Holds(target) {
 				return top.Height, nil
 			}
 			return top.Height, errors.New("the node's answer brought nothing new")

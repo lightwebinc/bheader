@@ -186,3 +186,66 @@ func TestLocatorEndsAtGenesis(t *testing.T) {
 		t.Fatalf("locator of %d hashes", n)
 	}
 }
+
+// TestTeranodeFollowsAForkLongerThanOneAnswer: a node on a fork that leaves
+// the tracker's chain 2,500 headers back and runs 2,600 past it moves the
+// tracker to it, though no single answer reaches the fork's tip: each
+// request reads on from the last header of the previous answer.
+func TestTeranodeFollowsAForkLongerThanOneAnswer(t *testing.T) {
+	p := testchain.Params(t)
+	tr := testchain.Open(t, p)
+	ours := append([]chain.Header{p.Genesis}, testchain.Grow(t, tr, p.Genesis, 0, 3000, 1)...)
+
+	side := testchain.Open(t, p)
+	for _, h := range ours[1:501] {
+		if _, err := side.Offer(h, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fork := testchain.Grow(t, side, ours[500], 500, 2600, 2)
+	node := newTeranodeServer(t, append(append([]chain.Header{}, ours[:501]...), fork...))
+
+	claimed, err := (&Teranode{}).sync(context.Background(), node.srv.Client(), node.base(), tr)
+	if err != nil || claimed != 3100 {
+		t.Fatalf("claimed %d, err %v", claimed, err)
+	}
+	if tr.Tip().Hash != fork[2599].Hash() {
+		t.Fatalf("tip %d, want the fork's 3100", tr.Tip().Height)
+	}
+	if node.asked < 2 {
+		t.Fatalf("asked %d times: the fork fits one answer, the test proves nothing", node.asked)
+	}
+}
+
+// TestTeranodeOnAWeakerBranchIsQuiet: a node whose best header the tracker
+// keeps on a branch with less work is not an error, and is not asked again.
+func TestTeranodeOnAWeakerBranchIsQuiet(t *testing.T) {
+	p := testchain.Params(t)
+	tr := testchain.Open(t, p)
+	ours := append([]chain.Header{p.Genesis}, testchain.Grow(t, tr, p.Genesis, 0, 40, 1)...)
+
+	side := testchain.Open(t, p)
+	for _, h := range ours[1:31] {
+		if _, err := side.Offer(h, "test"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	weak := testchain.Grow(t, side, ours[30], 30, 5, 2)
+	node := newTeranodeServer(t, append(append([]chain.Header{}, ours[:31]...), weak...))
+
+	src := &Teranode{}
+	for i := 0; i < 2; i++ {
+		if _, err := src.sync(context.Background(), node.srv.Client(), node.base(), tr); err != nil {
+			t.Fatalf("poll %d: %v", i, err)
+		}
+	}
+	if tr.Tip().Hash != ours[40].Hash() {
+		t.Fatalf("tip %d: the weaker branch was taken", tr.Tip().Height)
+	}
+	if !tr.Holds(weak[4].Hash()) || !tr.Holds(ours[40].Hash()) || tr.Holds(chain.Hash{1}) {
+		t.Fatal("Holds: a branch header, a best-chain header, an unknown hash")
+	}
+	if node.asked != 1 {
+		t.Fatalf("asked for headers %d times over two polls, want 1", node.asked)
+	}
+}

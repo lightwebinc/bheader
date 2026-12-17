@@ -786,6 +786,19 @@ func (t *Tracker) ByHash(hash chain.Hash) (Info, bool) {
 	return t.info(h)
 }
 
+// Holds reports whether the tracker keeps the header with hash, on the
+// best chain or on a branch. A source uses it to tell a header it need not
+// offer again; nothing is verified against a header on a branch.
+func (t *Tracker) Holds(hash chain.Hash) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if _, ok := t.find(hash); ok {
+		return true
+	}
+	_, ok := t.side[hash]
+	return ok
+}
+
 // Headers returns up to count headers of the best chain from height on, 80
 // bytes each.
 func (t *Tracker) Headers(height, count uint32) []byte {

@@ -113,7 +113,7 @@ network header) against this code.
 ## Status
 
 Built: the checks, most-work selection and reorganization, storage, the
-`bulk`, `chaintracks`, `woc` and `teranode` sources, the three route families with their event
+`bulk`, `chaintracks`, `woc`, `teranode` and `lane` sources, the three route families with their event
 streams, the daemon. Not built yet, and said so where it matters: a source
 that reads the peer-to-peer network directly, a window
 mode that keeps only recent headers, and the difficulty rules that were

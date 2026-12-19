@@ -76,7 +76,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	socket := fs.String("socket", "", "a Unix socket to serve on as well")
 	cors := fs.String("cors", "", "send this Access-Control-Allow-Origin (usually *), for a wallet in a browser")
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one), woc (the WhatsOnChain API for one network), teranode (a Teranode node's asset service, .../api/v1)")
+	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one), woc (the WhatsOnChain API for one network), teranode (a Teranode node's asset service, .../api/v1), lane (lane=127.0.0.1:PORT: a loopback listener the delivery edge's header lane dials, new headers only; pair it with a source that catches up)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -201,7 +201,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = f.Run(ctx, t)
+			if err := f.Run(ctx, t); err != nil && ctx.Err() == nil {
+				logger.Error("source stopped", "source", f.Name(), "err", err)
+			}
 		}()
 	}
 
@@ -272,8 +274,13 @@ func parseSources(srcs []string) (bulk, follow []source.Source, err error) {
 	seen := map[string]int{}
 	for _, s := range srcs {
 		kind, url, ok := strings.Cut(s, "=")
-		if !ok || (!strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://")) {
-			return nil, nil, fmt.Errorf("-source %q: want kind=URL with an http or https URL", s)
+		if ok && kind == "lane" {
+			// Not a URL: the loopback address the edge's header lane dials.
+			if err := source.CheckLoopback(url); err != nil {
+				return nil, nil, fmt.Errorf("-source %q: %w", s, err)
+			}
+		} else if !ok || (!strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://")) {
+			return nil, nil, fmt.Errorf("-source %q: want kind=URL with an http or https URL, or lane=ADDR", s)
 		}
 		seen[kind]++
 		label := kind
@@ -289,8 +296,10 @@ func parseSources(srcs []string) (bulk, follow []source.Source, err error) {
 			follow = append(follow, &source.WhatsOnChain{Label: label, Base: url})
 		case "teranode":
 			follow = append(follow, &source.Teranode{Label: label, Base: url})
+		case "lane":
+			follow = append(follow, &source.Lane{Label: label, Addr: url})
 		default:
-			return nil, nil, fmt.Errorf("-source %q: the kinds are bulk, chaintracks, woc and teranode", s)
+			return nil, nil, fmt.Errorf("-source %q: the kinds are bulk, chaintracks, woc, teranode and lane", s)
 		}
 	}
 	return bulk, follow, nil

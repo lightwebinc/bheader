@@ -201,7 +201,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = f.Run(ctx, t)
+			if err := f.Run(ctx, t); err != nil && ctx.Err() == nil {
+				logger.Error("source stopped", "source", f.Name(), "err", err)
+			}
 		}()
 	}
 

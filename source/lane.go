@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 
 	"github.com/lightwebinc/bheader/chain"
 	"github.com/lightwebinc/bheader/tracker"
@@ -72,11 +73,21 @@ func (s *Lane) Run(ctx context.Context, t *tracker.Tracker) error {
 	if err := CheckLoopback(s.Addr); err != nil {
 		return err
 	}
+	// The address may still be held, by a process this one replaces: keep
+	// trying, so the lane is never left dead until the next restart.
 	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp", s.Addr)
-	if err != nil {
-		t.Report(s.Name(), 0, err)
-		return fmt.Errorf("lane: %w", err)
+	var ln net.Listener
+	for {
+		var err error
+		if ln, err = lc.Listen(ctx, "tcp", s.Addr); err == nil {
+			break
+		}
+		t.Report(s.Name(), 0, fmt.Errorf("lane: %w", err))
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Second):
+		}
 	}
 	s.mu.Lock()
 	s.ln = ln

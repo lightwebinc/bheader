@@ -3,6 +3,17 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the flags.
 
+## 0.4.0 - 2026-12-19
+
+### Added
+
+- A source kind, `lane`: headers pushed by the network
+  (`-source lane=127.0.0.1:8091`). A loopback listener that the delivery
+  edge's header lane dials; each new header arrives as 80 bare bytes and is
+  checked like any other. It brings new headers only, so it is paired with a
+  source that catches up; a header whose parent is not held yet is counted
+  as `orphan` and skipped.
+
 ## 0.3.0 - 2026-12-17
 
 ### Added

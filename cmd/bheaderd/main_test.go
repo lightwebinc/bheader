@@ -145,6 +145,7 @@ func TestSourceKinds(t *testing.T) {
 		"chaintracks=https://a.example.net/chaintracks/v2",
 		"chaintracks=https://b.example.net/v2",
 		"woc=https://woc.example.net/v1/bsv/main",
+		"lane=127.0.0.1:8091",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -153,8 +154,17 @@ func TestSourceKinds(t *testing.T) {
 	for _, s := range append(bulk, follow...) {
 		names = append(names, s.Name())
 	}
-	if len(bulk) != 1 || strings.Join(names, " ") != "bulk chaintracks chaintracks-2 woc" {
+	if len(bulk) != 1 || strings.Join(names, " ") != "bulk chaintracks chaintracks-2 woc lane" {
 		t.Fatalf("bulk %d, names %v", len(bulk), names)
+	}
+}
+
+// TestLaneSourceLoopback: a lane listens on loopback only.
+func TestLaneSourceLoopback(t *testing.T) {
+	for _, s := range []string{"lane=0.0.0.0:8091", "lane=http://127.0.0.1:8091"} {
+		if _, _, err := parseSources([]string{s}); err == nil {
+			t.Errorf("%s accepted", s)
+		}
 	}
 }
 

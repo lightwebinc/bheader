@@ -148,15 +148,24 @@ func (s *Teranode) sync(ctx context.Context, client *http.Client, base string, t
 }
 
 // locator names the tracker's best chain for a node to find the common
-// ancestor by: the ten newest hashes, then hashes twice as far apart each
-// time, down to genesis, written as one string of hex hashes.
+// ancestor by (locatorHashes), written as one string of hex hashes.
 func locator(t *tracker.Tracker) string {
-	tip := t.Tip().Height
 	var b strings.Builder
+	for _, h := range locatorHashes(t) {
+		b.WriteString(h.String())
+	}
+	return b.String()
+}
+
+// locatorHashes names the tracker's best chain: the ten newest hashes, then
+// hashes twice as far apart each time, down to genesis.
+func locatorHashes(t *tracker.Tracker) []chain.Hash {
+	tip := t.Tip().Height
+	var out []chain.Hash
 	step := uint32(1)
 	for h, n := int64(tip), 0; ; n++ {
 		if info, ok := t.ByHeight(uint32(h)); ok { //nolint:gosec // h is between 0 and tip
-			b.WriteString(info.Hash.String())
+			out = append(out, info.Hash)
 		}
 		if h == 0 {
 			break
@@ -169,5 +178,5 @@ func locator(t *tracker.Tracker) string {
 			h = 0
 		}
 	}
-	return b.String()
+	return out
 }

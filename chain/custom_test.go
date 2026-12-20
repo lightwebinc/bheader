@@ -24,3 +24,26 @@ func TestCustomHoldsTheNameToItsForm(t *testing.T) {
 		}
 	}
 }
+
+// A profile may say its node protocol's magic and port, for a p2p source.
+func TestCustomMagicAndPort(t *testing.T) {
+	genesis := hex.EncodeToString(make([]byte, Size))
+	p, err := Custom([]byte(fmt.Sprintf(`{"name": "regtest", "genesis": %q, "magic": "dab5bffa", "port": 18444}`, genesis)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Magic != [4]byte{0xda, 0xb5, 0xbf, 0xfa} || p.Port != 18444 {
+		t.Fatalf("magic %x port %d", p.Magic, p.Port)
+	}
+	if p, err := Custom([]byte(fmt.Sprintf(`{"name": "lab", "genesis": %q}`, genesis))); err != nil || p.Magic != [4]byte{} || p.Port != 0 {
+		t.Fatalf("no magic: %v %x %d", err, p.Magic, p.Port)
+	}
+	for _, m := range []string{"dab5bf", "dab5bffa00", "zzzzzzzz", "00000000"} {
+		if _, err := Custom([]byte(fmt.Sprintf(`{"name": "lab", "genesis": %q, "magic": %q}`, genesis, m))); err == nil {
+			t.Errorf("magic %q accepted", m)
+		}
+	}
+	if Mainnet().Magic != [4]byte{0xe3, 0xe1, 0xf3, 0xe8} || Mainnet().Port != 8333 || Testnet().Magic != [4]byte{0xf4, 0xe5, 0xf3, 0xf4} || Testnet().Port != 18333 {
+		t.Fatal("the compiled networks' magic or port")
+	}
+}

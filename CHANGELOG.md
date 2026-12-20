@@ -16,6 +16,10 @@ until 1.0, a minor release may change the flags.
   a refused header, opening it again after a wait that doubles. A peer that
   another source has overtaken asks on from the tracker's tip. Proven
   against two mainnet nodes: from nothing to the tip, each peer on its own.
+  A peer is alive only while it answers pings or brings headers; the
+  handshake has one 30 s clock; a peer below protocol 70012, a headers
+  message with transactions and a malformed inv are refused; the requests a
+  peer can cause are capped per minute.
 - A profile says its node protocol's message start and port (`magic`,
   `port`); `main` and `test` have theirs.
 

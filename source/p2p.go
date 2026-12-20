@@ -32,10 +32,14 @@ import (
 //
 // Every peer is a source of its own: a peer that lies is counted, refused
 // and left on its own. A message over 1 MiB, an answer of more than 2,000
-// headers, a message of another network or with a wrong checksum, and a
-// header the tracker refuses for anything but a missing parent close the
-// connection; it is opened again after a wait that doubles each time, up to
-// MaxWait.
+// headers, a message of another network or with a wrong checksum, a peer
+// below protocol 70012, a handshake not done within Handshake, a peer that
+// answers no ping and brings no headers for three polls, and a header the
+// tracker refuses for anything but a missing parent close the connection; it
+// is opened again after a wait that doubles each time, up to MaxWait.
+//
+// Like every source, one peer can move the tip: a header chain with more
+// work is taken from whoever offers it. Give several independent sources.
 type P2P struct {
 	// Label is the source's name. Empty is "p2p".
 	Label string
@@ -44,9 +48,12 @@ type P2P struct {
 	// Magic is the network's message start (chain.Params.Magic).
 	Magic [4]byte
 	// Poll is how often the peer is pinged and asked for headers it may
-	// not have announced. Zero is 2 minutes. A connection that brings
-	// nothing for three times as long is closed.
+	// not have announced. Zero is 2 minutes. A connection that answers no
+	// ping and brings no headers for three times as long is closed.
 	Poll time.Duration
+	// Handshake is how long version and verack may take, from the
+	// connection's start. Zero is 30 s.
+	Handshake time.Duration
 	// MinWait and MaxWait bound the wait before a connection is opened
 	// again. Zero is 5 s and 10 min.
 	MinWait, MaxWait time.Duration
@@ -67,6 +74,13 @@ const (
 	// p2pAskAgain is how long an unanswered getheaders holds back
 	// another.
 	p2pAskAgain = time.Minute
+	// p2pMinProtocol is the least protocol a peer may say: sendheaders.
+	p2pMinProtocol = 70012
+	// The getheaders a peer may cause in a minute: in all (catch-up runs at
+	// about ten a second), and by announcing (an inv, or a header whose
+	// parent is not held). Past either, the request waits for the next poll.
+	p2pAsksPerMinute     = 1200
+	p2pPeerAsksPerMinute = 30
 )
 
 // Name is the source's label.
@@ -126,6 +140,13 @@ type p2pSession struct {
 	last    *chain.Hash // a full answer's last header: ask on from it
 	orphans int         // answers in a row that connected to nothing
 	idle    int         // full answers in a row that brought nothing new
+
+	useful time.Time // the last pong to our ping, headers, or block inv
+	ping   [8]byte   // the nonce of the ping not yet answered
+
+	window   time.Time // the start of the minute asks are counted in
+	asks     int       // getheaders sent in it
+	peerAsks int       // of those, caused by the peer's announcements
 }
 
 type p2pMsg struct {
@@ -138,16 +159,25 @@ func (ss *p2pSession) run(ctx context.Context) error {
 	if poll == 0 {
 		poll = 2 * time.Minute
 	}
+	handshake := ss.src.Handshake
+	if handshake == 0 {
+		handshake = 30 * time.Second
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	d := net.Dialer{Timeout: 30 * time.Second}
+	// One clock for the whole handshake, the dial included.
+	shake := time.NewTimer(handshake)
+	defer shake.Stop()
+	d := net.Dialer{Timeout: handshake}
 	c, err := d.DialContext(ctx, "tcp", ss.src.Addr)
 	if err != nil {
 		return err
 	}
 	ss.c = c
 	defer func() { _ = c.Close() }()
-	// The reader leaves when the connection closes.
+	// The reader has no deadline of its own: this loop decides when a peer
+	// is dead (the handshake clock, then the liveness rule) and closes the
+	// connection, which ends the reader.
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 
@@ -155,13 +185,6 @@ func (ss *p2pSession) run(ctx context.Context) error {
 	failed := make(chan error, 1)
 	go func() {
 		for {
-			// The handshake has 30 s; after it, the pings keep a working
-			// peer talking.
-			limit := 3 * poll
-			if !ss.ready.Load() {
-				limit = 30 * time.Second
-			}
-			_ = c.SetReadDeadline(time.Now().Add(limit))
 			m, err := readMsg(c, ss.src.Magic)
 			if err != nil {
 				failed <- err
@@ -187,16 +210,26 @@ func (ss *p2pSession) run(ctx context.Context) error {
 			return ctx.Err()
 		case err := <-failed:
 			return err
+		case <-shake.C:
+			if !ss.ready.Load() {
+				return fmt.Errorf("no version and verack within %s", handshake)
+			}
 		case <-tick.C:
 			if !ss.ready.Load() {
 				continue
 			}
-			var nonce [8]byte
-			_, _ = rand.Read(nonce[:])
-			if err := ss.send("ping", nonce[:]); err != nil {
-				return err
+			// Liveness: a pong to our ping, headers or a block inv within
+			// three polls. Other messages keep nothing alive.
+			if since := time.Since(ss.useful); since > 3*poll {
+				return fmt.Errorf("the peer answered no ping and brought no headers for %s", since.Round(time.Millisecond))
 			}
-			if err := ss.ask(); err != nil {
+			if ss.ping == ([8]byte{}) {
+				_, _ = rand.Read(ss.ping[:])
+				if err := ss.send("ping", ss.ping[:]); err != nil {
+					return err
+				}
+			}
+			if err := ss.ask(false); err != nil {
 				return err
 			}
 		case m := <-msgs:
@@ -206,15 +239,21 @@ func (ss *p2pSession) run(ctx context.Context) error {
 					return errors.New("a second version")
 				}
 				gotVersion = true
-				h, err := startHeight(m.payload)
+				ver, h, err := parseVersion(m.payload)
 				if err != nil {
 					return err
+				}
+				if ver < p2pMinProtocol {
+					return fmt.Errorf("the peer says protocol %d, below %d (sendheaders)", ver, p2pMinProtocol)
 				}
 				ss.claimed = h
 				if err := ss.send("verack", nil); err != nil {
 					return err
 				}
 			case "verack":
+				if !gotVersion {
+					return errors.New("a verack before the version")
+				}
 				gotVerack = true
 			case "ping":
 				if len(m.payload) == 8 {
@@ -222,10 +261,16 @@ func (ss *p2pSession) run(ctx context.Context) error {
 						return err
 					}
 				}
+			case "pong":
+				if ss.ping != ([8]byte{}) && bytes.Equal(m.payload, ss.ping[:]) {
+					ss.ping = [8]byte{}
+					ss.useful = time.Now()
+				}
 			case "headers":
 				if !ss.ready.Load() {
 					continue
 				}
+				ss.useful = time.Now()
 				if err := ss.headers(m.payload); err != nil {
 					return err
 				}
@@ -241,11 +286,12 @@ func (ss *p2pSession) run(ctx context.Context) error {
 			// peer's own getheaders) asks nothing of a header follower.
 			if !ss.ready.Load() && gotVersion && gotVerack {
 				ss.ready.Store(true)
+				ss.useful = time.Now()
 				ss.src.report(ss)
 				if err := ss.send("sendheaders", nil); err != nil {
 					return err
 				}
-				if err := ss.ask(); err != nil {
+				if err := ss.ask(false); err != nil {
 					return err
 				}
 			}
@@ -276,16 +322,17 @@ func (ss *p2pSession) version() []byte {
 	return b.Bytes()
 }
 
-// startHeight reads the height a version message says the peer has.
-func startHeight(p []byte) (uint32, error) {
+// parseVersion reads the protocol and the height a version message says.
+func parseVersion(p []byte) (int32, uint32, error) {
 	const fixed = 4 + 8 + 8 + 26 + 26 + 8
 	if len(p) < fixed+1 {
-		return 0, errors.New("a short version")
+		return 0, 0, errors.New("a short version")
 	}
+	ver := int32(binary.LittleEndian.Uint32(p[0:4])) //nolint:gosec // signed on the wire
 	r := bytes.NewReader(p[fixed:])
 	n, err := readVarInt(r)
 	if err != nil || n > 256 || uint64(r.Len()) < n+4 {
-		return 0, errors.New("a version with a bad user agent")
+		return 0, 0, errors.New("a version with a bad user agent")
 	}
 	_, _ = r.Seek(int64(n), io.SeekCurrent) //nolint:gosec // at most 256
 	var h int32
@@ -293,15 +340,28 @@ func startHeight(p []byte) (uint32, error) {
 	if h < 0 {
 		h = 0
 	}
-	return uint32(h), nil
+	return ver, uint32(h), nil
 }
 
 // ask sends getheaders, naming the tracker's chain, unless one is already
-// out and not yet late: then it is sent once the answer is in.
-func (ss *p2pSession) ask() error {
+// out and not yet late, or the minute's budget is spent: then it waits for
+// the answer or the next poll. byPeer marks a request the peer's
+// announcement caused.
+func (ss *p2pSession) ask(byPeer bool) error {
 	if !ss.asked.IsZero() && time.Since(ss.asked) < p2pAskAgain {
 		ss.more = true
 		return nil
+	}
+	if now := time.Now(); now.Sub(ss.window) >= time.Minute {
+		ss.window, ss.asks, ss.peerAsks = now, 0, 0
+	}
+	if ss.asks >= p2pAsksPerMinute || (byPeer && ss.peerAsks >= p2pPeerAsksPerMinute) {
+		ss.more = !byPeer // a continuation is kept; an announcement waits for the poll
+		return nil
+	}
+	ss.asks++
+	if byPeer {
+		ss.peerAsks++
 	}
 	var b bytes.Buffer
 	_ = binary.Write(&b, binary.LittleEndian, uint32(p2pProtocol))
@@ -335,8 +395,12 @@ func (ss *p2pSession) headers(p []byte) error {
 		if _, err := io.ReadFull(r, h[:]); err != nil {
 			return errors.New("a short headers message")
 		}
-		if _, err := readVarInt(r); err != nil { // the transaction count, 0
+		txs, err := readVarInt(r)
+		if err != nil {
 			return errors.New("a short headers message")
+		}
+		if txs != 0 {
+			return fmt.Errorf("a headers message with a transaction count of %d", txs)
 		}
 		data = append(data, h[:]...)
 	}
@@ -360,12 +424,14 @@ func (ss *p2pSession) headers(p []byte) error {
 		// A new tip whose parent is not held, or an answer that does not
 		// connect: ask from the tracker's chain. A peer whose answers to
 		// the locator never connect follows another chain.
-		if answered {
-			if ss.orphans++; ss.orphans >= p2pOrphans {
-				return errors.New("the peer's headers connect to nothing held: it follows another chain")
-			}
-		}
 		ss.last = nil
+		if !answered {
+			// An announcement: counted against the peer's budget.
+			return ss.ask(true)
+		}
+		if ss.orphans++; ss.orphans >= p2pOrphans {
+			return errors.New("the peer's headers connect to nothing held: it follows another chain")
+		}
 		return ss.again(true)
 	case errors.Is(err, tracker.ErrOrphan):
 		// The peer's chain changed inside one answer: ask again.
@@ -412,7 +478,7 @@ func (ss *p2pSession) headers(p []byte) error {
 // again asks for headers if need is set or a request was held back.
 func (ss *p2pSession) again(need bool) error {
 	if need || ss.more {
-		return ss.ask()
+		return ss.ask(false)
 	}
 	return nil
 }
@@ -422,18 +488,22 @@ func (ss *p2pSession) again(need bool) error {
 func (ss *p2pSession) inv(p []byte) error {
 	r := bytes.NewReader(p)
 	n, err := readVarInt(r)
-	if err != nil || uint64(r.Len()) != n*36 {
+	// Bounded before it is multiplied: a count near 2^64 wraps.
+	if err != nil || n > uint64(r.Len())/36 || uint64(r.Len()) != n*36 {
 		return errors.New("a malformed inv")
 	}
 	for range n {
 		var e [36]byte
-		_, _ = io.ReadFull(r, e[:])
+		if _, err := io.ReadFull(r, e[:]); err != nil {
+			return errors.New("a malformed inv")
+		}
 		if binary.LittleEndian.Uint32(e[:4]) != p2pMsgBlock {
 			continue
 		}
+		ss.useful = time.Now()
 		if !ss.t.Holds(chain.Hash(e[4:])) {
 			ss.last = nil
-			return ss.ask()
+			return ss.ask(true)
 		}
 	}
 	return nil

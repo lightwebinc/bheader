@@ -279,25 +279,32 @@ func TestP2PLimits(t *testing.T) {
 	// A header that claims far more work than it carries.
 	bad := testchain.Mine(t, hs[3].Hash(), testchain.T0+4*600, testchain.Easy, 9)
 	binary.LittleEndian.PutUint32(bad[72:76], 0x1d00ffff)
-	cases := map[string]func(loc []chain.Hash) []byte{
-		"2001 headers": func([]chain.Hash) []byte {
+	withTxs := headersMsg(hs[1:2])
+	withTxs[len(withTxs)-1] = 1
+	cases := map[string]struct {
+		answer func(loc []chain.Hash) []byte
+		want   string
+	}{
+		"2001 headers": {func([]chain.Hash) []byte {
 			var b bytes.Buffer
 			writeVarInt(&b, p2pMaxHeaders+1)
 			b.Write(make([]byte, (p2pMaxHeaders+1)*81))
 			return b.Bytes()
-		},
-		"over 1 MiB":    func([]chain.Hash) []byte { return make([]byte, p2pMaxPayload+1) },
-		"refused work":  func([]chain.Hash) []byte { return headersMsg(append(append([]chain.Header{}, hs[1:]...), bad)) },
-		"trailing data": func([]chain.Hash) []byte { return append(headersMsg(hs[1:2]), 0) },
+		}, "a headers message of 2001 headers"},
+		"hostile count": {func([]chain.Hash) []byte { return []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff} }, "headers message of 18446744073709551615 headers"},
+		"over 1 MiB":    {func([]chain.Hash) []byte { return make([]byte, p2pMaxPayload+1) }, "over 1048576"},
+		"refused work":  {func([]chain.Hash) []byte { return headersMsg(append(append([]chain.Header{}, hs[1:]...), bad)) }, "a header was refused (work)"},
+		"trailing data": {func([]chain.Hash) []byte { return append(headersMsg(hs[1:2]), 0) }, "bytes after its headers"},
+		"transactions":  {func([]chain.Hash) []byte { return withTxs }, "transaction count of 1"},
 	}
-	for name, answer := range cases {
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			peer := newStubPeer(t, hs)
-			peer.answer = answer
+			peer.answer = c.answer
 			tr := testchain.Open(t, p)
 			runP2P(t, tr, peer.addr())
 			until(t, "a second connection", func() bool { _, _, conns, _ := peer.stat(); return conns >= 2 })
-			until(t, "the error shown", func() bool { return tr.Stats().Sources["p2p"].Err != "" })
+			until(t, "the error: "+c.want, func() bool { return strings.Contains(tr.Stats().Sources["p2p"].Err, c.want) })
 		})
 	}
 }
@@ -360,10 +367,10 @@ func TestP2PCodec(t *testing.T) {
 	if _, err := readMsg(bytes.NewReader(msg), testMagic); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("a wrong checksum: %v", err)
 	}
-	if h, err := startHeight(peerVersion(12345)); err != nil || h != 12345 {
-		t.Fatalf("start height %d %v", h, err)
+	if v, h, err := parseVersion(peerVersion(12345)); err != nil || h != 12345 || v != 70016 {
+		t.Fatalf("version %d, start height %d %v", v, h, err)
 	}
-	if _, err := startHeight(peerVersion(1)[:50]); err == nil {
+	if _, _, err := parseVersion(peerVersion(1)[:50]); err == nil {
 		t.Fatal("a short version read")
 	}
 }
@@ -401,4 +408,129 @@ func TestP2PTwoPeers(t *testing.T) {
 			t.Errorf("%d connections, want 1", conns)
 		}
 	}
+}
+
+// TestP2PHostileInv: an inv whose count wraps when multiplied, or exceeds
+// its body, is refused at once (it once spun for ever).
+func TestP2PHostileInv(t *testing.T) {
+	p := testchain.Params(t)
+	ss := &p2pSession{src: &P2P{Magic: testMagic}, t: testchain.Open(t, p)}
+	count := func(n uint64, body int) []byte {
+		var b bytes.Buffer
+		writeVarInt(&b, n)
+		b.Write(make([]byte, body))
+		return b.Bytes()
+	}
+	for name, msg := range map[string][]byte{
+		"2^62, empty":      count(1<<62, 0),
+		"2^62+1, 36 bytes": count(1<<62+1, 36),
+		"max, 36 bytes":    count(^uint64(0), 36),
+		"2, 36 bytes":      count(2, 36),
+		"no count":         nil,
+	} {
+		done := make(chan error, 1)
+		go func() { done <- ss.inv(msg) }()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "malformed inv") {
+				t.Errorf("%s: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: inv did not return", name)
+		}
+	}
+}
+
+// rawPeer serves each connection with fn.
+func rawPeer(t *testing.T, fn func(c net.Conn)) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer func() { _ = c.Close() }(); fn(c) }()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func runP2PWith(t *testing.T, src *P2P, tr *tracker.Tracker) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = src.Run(ctx, tr); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+// TestP2PHandshake: the handshake has one clock, however many messages
+// arrive; a version below sendheaders and a verack before the version are
+// refused.
+func TestP2PHandshake(t *testing.T) {
+	p := testchain.Params(t)
+	cases := map[string]struct {
+		serve func(c net.Conn)
+		want  string
+	}{
+		"silent": {func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }, "no version and verack within"},
+		"junk, no verack": {func(c net.Conn) {
+			for {
+				if _, err := c.Write(encodeMsg(testMagic, "addr", []byte{0})); err != nil {
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}, "no version and verack within"},
+		"old protocol": {func(c net.Conn) {
+			v := peerVersion(5)
+			binary.LittleEndian.PutUint32(v[0:4], 70001)
+			_, _ = c.Write(encodeMsg(testMagic, "version", v))
+			_, _ = io.Copy(io.Discard, c)
+		}, "protocol 70001, below 70012"},
+		"verack first": {func(c net.Conn) {
+			_, _ = c.Write(encodeMsg(testMagic, "verack", nil))
+			_, _ = io.Copy(io.Discard, c)
+		}, "verack before the version"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			tr := testchain.Open(t, p)
+			src := &P2P{Addr: rawPeer(t, c.serve), Magic: testMagic, Poll: time.Hour, Handshake: 100 * time.Millisecond, MinWait: time.Hour, Version: "test"}
+			runP2PWith(t, src, tr)
+			until(t, "the error: "+c.want, func() bool { return strings.Contains(tr.Stats().Sources["p2p"].Err, c.want) })
+		})
+	}
+}
+
+// TestP2PJunkKeepsNothingAlive: a peer that finishes the handshake, then
+// sends only messages a header follower has no use for (no pong, no headers)
+// is left after three polls.
+func TestP2PJunkKeepsNothingAlive(t *testing.T) {
+	p := testchain.Params(t)
+	addr := rawPeer(t, func(c net.Conn) {
+		if _, err := readMsg(c, testMagic); err != nil { // our version
+			return
+		}
+		_, _ = c.Write(encodeMsg(testMagic, "version", peerVersion(0)))
+		_, _ = c.Write(encodeMsg(testMagic, "verack", nil))
+		go func() { _, _ = io.Copy(io.Discard, c) }()
+		for {
+			if _, err := c.Write(encodeMsg(testMagic, "addr", []byte{0})); err != nil {
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	})
+	tr := testchain.Open(t, p)
+	src := &P2P{Addr: addr, Magic: testMagic, Poll: 20 * time.Millisecond, MinWait: time.Hour, Version: "test"}
+	runP2PWith(t, src, tr)
+	until(t, "the peer left", func() bool {
+		return strings.Contains(tr.Stats().Sources["p2p"].Err, "answered no ping and brought no headers")
+	})
 }

@@ -78,7 +78,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	socket := fs.String("socket", "", "a Unix socket to serve on as well")
 	cors := fs.String("cors", "", "send this Access-Control-Allow-Origin (usually *), for a wallet in a browser")
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one), woc (the WhatsOnChain API for one network), teranode (a Teranode node's asset service, .../api/v1), lane (lane=127.0.0.1:PORT: a loopback listener the delivery edge's header lane dials, new headers only; pair it with a source that catches up), p2p (p2p=HOST[:PORT]: a node, over the node protocol; one source per peer)")
+	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one), woc (the WhatsOnChain API for one network), teranode (a Teranode node's asset service, .../api/v1), lane (lane=127.0.0.1:PORT: a loopback listener the delivery edge's header lane dials, new headers only; pair it with a source that catches up), p2p (p2p=HOST[:PORT]: a node, over the node protocol; one source per peer). Any one source can move the tip to a chain with more work: give several independent ones")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

@@ -3,6 +3,22 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the flags.
 
+## 0.5.0 - 2026-12-20
+
+### Added
+
+- A source kind, `p2p`: a node of the network over the node protocol
+  itself (`-source p2p=node.example.net:8333`, repeatable, one source per
+  peer), so a host can follow any listening node with no HTTP service in
+  between. It asks with `getheaders` and the tracker's block locator, takes
+  new tips as `headers` or `inv`, and closes a connection on a message over
+  1 MiB, an answer of more than 2,000 headers, another network's message or
+  a refused header, opening it again after a wait that doubles. A peer that
+  another source has overtaken asks on from the tracker's tip. Proven
+  against two mainnet nodes: from nothing to the tip, each peer on its own.
+- A profile says its node protocol's message start and port (`magic`,
+  `port`); `main` and `test` have theirs.
+
 ## 0.4.0 - 2026-12-19
 
 ### Added

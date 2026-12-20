@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/lightwebinc/bheader/api"
+	"github.com/lightwebinc/bheader/chain"
 	"github.com/lightwebinc/bheader/internal/testchain"
+	"github.com/lightwebinc/bheader/source"
 )
 
 // start runs the command and returns its base URL and what stops it.
@@ -146,7 +148,9 @@ func TestSourceKinds(t *testing.T) {
 		"chaintracks=https://b.example.net/v2",
 		"woc=https://woc.example.net/v1/bsv/main",
 		"lane=127.0.0.1:8091",
-	})
+		"p2p=node.example.net",
+		"p2p=[2001:db8::1]:18333",
+	}, chain.Mainnet())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +158,7 @@ func TestSourceKinds(t *testing.T) {
 	for _, s := range append(bulk, follow...) {
 		names = append(names, s.Name())
 	}
-	if len(bulk) != 1 || strings.Join(names, " ") != "bulk chaintracks chaintracks-2 woc lane" {
+	if len(bulk) != 1 || strings.Join(names, " ") != "bulk chaintracks chaintracks-2 woc lane p2p p2p-2" {
 		t.Fatalf("bulk %d, names %v", len(bulk), names)
 	}
 }
@@ -162,9 +166,46 @@ func TestSourceKinds(t *testing.T) {
 // TestLaneSourceLoopback: a lane listens on loopback only.
 func TestLaneSourceLoopback(t *testing.T) {
 	for _, s := range []string{"lane=0.0.0.0:8091", "lane=http://127.0.0.1:8091"} {
-		if _, _, err := parseSources([]string{s}); err == nil {
+		if _, _, err := parseSources([]string{s}, chain.Mainnet()); err == nil {
 			t.Errorf("%s accepted", s)
 		}
+	}
+}
+
+// TestP2PSourceAddress: a peer is a host and a port, the profile's port when
+// none is given; a profile without magic takes no peer.
+func TestP2PSourceAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"p2p=node.example.net":      "node.example.net:8333",
+		"p2p=node.example.net:9333": "node.example.net:9333",
+		"p2p=192.0.2.7":             "192.0.2.7:8333",
+		"p2p=[2001:db8::7]":         "[2001:db8::7]:8333",
+		"p2p=[2001:db8::7]:18333":   "[2001:db8::7]:18333",
+	} {
+		_, follow, err := parseSources([]string{in}, chain.Mainnet())
+		if err != nil {
+			t.Errorf("%s: %v", in, err)
+			continue
+		}
+		if got := follow[0].(*source.P2P).Addr; got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+	for _, in := range []string{"p2p=", "p2p=http://node.example.net", "p2p=node.example.net:0", "p2p=node.example.net:99999", "p2p=:8333"} {
+		if _, _, err := parseSources([]string{in}, chain.Mainnet()); err == nil {
+			t.Errorf("%s accepted", in)
+		}
+	}
+	lab := &chain.Params{Name: "lab"}
+	if _, _, err := parseSources([]string{"p2p=node.example.net:18444"}, lab); err == nil {
+		t.Error("a profile without magic took a peer")
+	}
+	lab.Magic = [4]byte{0xda, 0xb5, 0xbf, 0xfa}
+	if _, _, err := parseSources([]string{"p2p=node.example.net"}, lab); err == nil {
+		t.Error("a profile without a port took a peer without one")
+	}
+	if _, _, err := parseSources([]string{"p2p=node.example.net:18444"}, lab); err != nil {
+		t.Error(err)
 	}
 }
 

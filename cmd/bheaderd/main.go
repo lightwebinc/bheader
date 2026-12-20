@@ -6,7 +6,8 @@
 //	    -source bulk=https://example.net/blockheaders \
 //	    -source chaintracks=https://example.net/chaintracks/v2 \
 //	    -source woc=https://api.whatsonchain.com/v1/bsv/main \
-//	    -source teranode=http://teranode.example.net:8090/api/v1
+//	    -source teranode=http://teranode.example.net:8090/api/v1 \
+//	    -source p2p=node.example.net:8333
 //
 // It takes headers from the sources it is given, checks every one itself
 // (work, the difficulty rule, the release's checkpoint), keeps the chain
@@ -26,6 +27,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -76,7 +78,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	socket := fs.String("socket", "", "a Unix socket to serve on as well")
 	cors := fs.String("cors", "", "send this Access-Control-Allow-Origin (usually *), for a wallet in a browser")
 	showVersion := fs.Bool("version", false, "print the version and exit")
-	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one), woc (the WhatsOnChain API for one network), teranode (a Teranode node's asset service, .../api/v1), lane (lane=127.0.0.1:PORT: a loopback listener the delivery edge's header lane dials, new headers only; pair it with a source that catches up)")
+	fs.Var(&srcs, "source", "a source of headers, kind=URL; repeat for more. Kinds: bulk (a folder of header files), chaintracks (the chaintracks v2 routes: another bheaderd is one), woc (the WhatsOnChain API for one network), teranode (a Teranode node's asset service, .../api/v1), lane (lane=127.0.0.1:PORT: a loopback listener the delivery edge's header lane dials, new headers only; pair it with a source that catches up), p2p (p2p=HOST[:PORT]: a node, over the node protocol; one source per peer)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -94,7 +96,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, listening
 	if err != nil {
 		return err
 	}
-	bulk, follow, err := parseSources(srcs)
+	bulk, follow, err := parseSources(srcs, params)
 	if err != nil {
 		return err
 	}
@@ -270,17 +272,23 @@ func profile(network string) (*chain.Params, error) {
 	return chain.Custom(data)
 }
 
-func parseSources(srcs []string) (bulk, follow []source.Source, err error) {
+func parseSources(srcs []string, params *chain.Params) (bulk, follow []source.Source, err error) {
 	seen := map[string]int{}
 	for _, s := range srcs {
 		kind, url, ok := strings.Cut(s, "=")
-		if ok && kind == "lane" {
+		switch {
+		case ok && kind == "lane":
 			// Not a URL: the loopback address the edge's header lane dials.
 			if err := source.CheckLoopback(url); err != nil {
 				return nil, nil, fmt.Errorf("-source %q: %w", s, err)
 			}
-		} else if !ok || (!strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://")) {
-			return nil, nil, fmt.Errorf("-source %q: want kind=URL with an http or https URL, or lane=ADDR", s)
+		case ok && kind == "p2p":
+			// Not a URL: a node's host and port.
+			if url, err = peerAddr(url, params); err != nil {
+				return nil, nil, fmt.Errorf("-source %q: %w", s, err)
+			}
+		case !ok || (!strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://")):
+			return nil, nil, fmt.Errorf("-source %q: want kind=URL with an http or https URL, lane=ADDR or p2p=HOST[:PORT]", s)
 		}
 		seen[kind]++
 		label := kind
@@ -298,9 +306,38 @@ func parseSources(srcs []string) (bulk, follow []source.Source, err error) {
 			follow = append(follow, &source.Teranode{Label: label, Base: url})
 		case "lane":
 			follow = append(follow, &source.Lane{Label: label, Addr: url})
+		case "p2p":
+			follow = append(follow, &source.P2P{Label: label, Addr: url, Magic: params.Magic, Version: version})
 		default:
-			return nil, nil, fmt.Errorf("-source %q: the kinds are bulk, chaintracks, woc, teranode and lane", s)
+			return nil, nil, fmt.Errorf("-source %q: the kinds are bulk, chaintracks, woc, teranode, lane and p2p", s)
 		}
 	}
 	return bulk, follow, nil
+}
+
+// peerAddr is a p2p source's host:port, the profile's port when none is
+// given. The network must say its magic: without it no message can be
+// framed.
+func peerAddr(addr string, params *chain.Params) (string, error) {
+	if params.Magic == ([4]byte{}) {
+		return "", fmt.Errorf("the profile of %q says no magic: add \"magic\" (and \"port\")", params.Name)
+	}
+	if addr == "" || strings.Contains(addr, "/") {
+		return "", errors.New("want a node's HOST or HOST:PORT")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		// No port: the bare host, an IPv6 address in brackets included.
+		if params.Port == 0 {
+			return "", fmt.Errorf("no port, and the profile of %q says none", params.Name)
+		}
+		host, port = strings.Trim(addr, "[]"), strconv.Itoa(int(params.Port))
+	}
+	if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+		return "", fmt.Errorf("port %q", port)
+	}
+	if host == "" {
+		return "", errors.New("want a node's HOST or HOST:PORT")
+	}
+	return net.JoinHostPort(host, port), nil
 }

@@ -16,7 +16,8 @@ commands beside it, each in the dialect it already speaks.
    bulk header files     ─┐                      ┌─▶ an overlay host's chain tracker
    a chaintracks service ─┼─▶ bheaderd ───────────┼─▶ a BRC-100 wallet ("ChainTracks URL")
    another bheaderd       ─┤   check the work,    ├─▶ a wallet in a browser (CORS)
-   the WhatsOnChain API   ─┘   keep the most,     └─▶ any command (plain GET routes)
+   the WhatsOnChain API   ─┤   keep the most,     └─▶ any command (plain GET routes)
+   nodes, over p2p        ─┘
                               store, answer
 ```
 
@@ -113,9 +114,9 @@ network header) against this code.
 ## Status
 
 Built: the checks, most-work selection and reorganization, storage, the
-`bulk`, `chaintracks`, `woc`, `teranode` and `lane` sources, the three route families with their event
-streams, the daemon. Not built yet, and said so where it matters: a source
-that reads the peer-to-peer network directly, a window
+`bulk`, `chaintracks`, `woc`, `teranode`, `lane` and `p2p` sources, the three
+route families with their event streams, the daemon. Not built yet, and said
+so where it matters: a window
 mode that keeps only recent headers, and the difficulty rules that were
 retired before height 504,032 (the checkpoint stands in for them).
 

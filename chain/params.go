@@ -42,6 +42,13 @@ type Params struct {
 	// MinWork is the least cumulative work a chain must show before
 	// anything is answered from it. Nil is none.
 	MinWork *big.Int
+	// Magic is the four bytes that start every message of the network's
+	// node protocol, in the order they are sent. Zero is not said: a p2p
+	// source cannot be used.
+	Magic [4]byte
+	// Port is the node protocol's usual port, for a p2p peer given without
+	// one. Zero is not said.
+	Port uint16
 }
 
 // Checkpoint is a height and the hash the chain has there.
@@ -85,9 +92,11 @@ func mustWork(s string) *big.Int {
 // Custom reads a private chain's profile from JSON:
 //
 //	{"name": "lab", "genesis": "<160 hex>", "pow_limit": "207fffff",
-//	 "retarget": false, "daa_height": 0, "min_bits": "207fffff"}
+//	 "retarget": false, "daa_height": 0, "min_bits": "207fffff",
+//	 "magic": "dab5bffa", "port": 18444}
 //
-// Only name and genesis are required. pow_limit defaults to 207fffff (the
+// Only name and genesis are required. magic (the node protocol's message
+// start, as sent) and port are needed only by a p2p source. pow_limit defaults to 207fffff (the
 // regression-test limit). A private chain has no compiled checkpoint.
 func Custom(data []byte) (*Params, error) {
 	var c struct {
@@ -98,6 +107,8 @@ func Custom(data []byte) (*Params, error) {
 		DAAHeight uint32 `json:"daa_height"`
 		MinBits   string `json:"min_bits"`
 		MinGap    uint32 `json:"min_difficulty_gap"`
+		Magic     string `json:"magic"`
+		Port      uint16 `json:"port"`
 	}
 	if err := json.Unmarshal(data, &c); err != nil {
 		return nil, fmt.Errorf("chain: profile: %w", err)
@@ -119,7 +130,14 @@ func Custom(data []byte) (*Params, error) {
 	if err != nil || len(g) != Size {
 		return nil, errors.New("chain: profile: genesis is 160 hex characters")
 	}
-	p := &Params{Name: c.Name, Genesis: Header(g), PowLimit: 0x207fffff, Retarget: c.Retarget, DAAHeight: c.DAAHeight, MinDifficultyGap: c.MinGap}
+	p := &Params{Name: c.Name, Genesis: Header(g), PowLimit: 0x207fffff, Retarget: c.Retarget, DAAHeight: c.DAAHeight, MinDifficultyGap: c.MinGap, Port: c.Port}
+	if c.Magic != "" {
+		m, err := hex.DecodeString(c.Magic)
+		if err != nil || len(m) != 4 || [4]byte(m) == [4]byte{} {
+			return nil, errors.New("chain: profile: magic is 8 hex characters, not all zero")
+		}
+		p.Magic = [4]byte(m)
+	}
 	for _, f := range []struct {
 		s   string
 		dst *uint32

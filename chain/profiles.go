@@ -28,6 +28,8 @@ func Mainnet() *Params {
 			{Height: 940000, Hash: mustHash("000000000000000015ab789000b9ef7f8db9745b2dd2b7df0647acffe1dd63e7")},
 		},
 		MinWork: mustWork("016ba6fde9228b5481d0b5ee"),
+		Magic:   [4]byte{0xe3, 0xe1, 0xf3, 0xe8},
+		Port:    8333,
 	}
 }
 
@@ -60,5 +62,7 @@ func Testnet() *Params {
 			{Height: 1700000, Hash: mustHash("000000000004862daef0df15508b0a88efb75faa5be0c521409a29832e23d07c")},
 		},
 		MinWork: mustWork("015814b9c9e084535b47"),
+		Magic:   [4]byte{0xf4, 0xe5, 0xf3, 0xf4},
+		Port:    18333,
 	}
 }

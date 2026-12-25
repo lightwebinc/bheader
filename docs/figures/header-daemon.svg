@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif">
+  <title id="t">bheaderd: block headers checked once for everything on a host</title>
+  <desc id="d">Bulk header files, header services and nodes propose block headers. bheaderd checks every header itself, keeps the chain with the most work and answers two questions: the merkle root at a height, and the tip. An overlay host, wallets and commands on the same machine read it, each in the dialect it already speaks.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#9aa3b5"/>
+    </marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#5b93f5"/>
+    </marker>
+    <style>
+      .box { fill: #14171e; stroke: #4a5366; stroke-width: 1.5; }
+      .node { fill: #0b1426; stroke: #5b93f5; stroke-width: 1.5; }
+      .key { fill: #2f6fde; }
+      .h { font-size: 15px; font-weight: 650; fill: #eef1f7; }
+      .s { font-size: 12.5px; fill: #b4bccb; }
+      .w { font-size: 15px; font-weight: 650; fill: #ffffff; }
+      .wb { font-size: 12px; font-weight: 500; fill: #ffffff; }
+      .lab { font-size: 12px; fill: #b4bccb; }
+      .line { stroke: #9aa3b5; stroke-width: 1.6; fill: none; }
+      .plane { stroke: #5b93f5; stroke-width: 2.4; fill: none; }
+    </style>
+  </defs>
+  <rect width="960" height="400" fill="#000000"/>
+
+  <!-- sources -->
+  <rect class="box" x="24" y="40" width="200" height="80" rx="12"/>
+  <text class="h" x="40" y="70">Bulk header files</text>
+  <text class="s" x="40" y="92">the whole chain, from files</text>
+
+  <rect class="box" x="24" y="155" width="200" height="90" rx="12"/>
+  <text class="h" x="40" y="183">Header services</text>
+  <text class="s" x="40" y="205">chaintracks, WhatsOnChain,</text>
+  <text class="s" x="40" y="222">another bheaderd</text>
+
+  <rect class="box" x="24" y="280" width="200" height="80" rx="12"/>
+  <text class="h" x="40" y="310">Nodes</text>
+  <text class="s" x="40" y="332">over p2p</text>
+
+  <path class="line" d="M224 80H280V170H336" marker-end="url(#a)"/>
+  <path class="line" d="M224 200H336" marker-end="url(#a)"/>
+  <path class="line" d="M224 320H280V230H336" marker-end="url(#a)"/>
+  <text class="lab" x="292" y="106">sources only</text>
+  <text class="lab" x="292" y="122">propose</text>
+
+  <!-- bheaderd -->
+  <rect class="key" x="340" y="130" width="240" height="140" rx="12"/>
+  <text class="w" x="358" y="164">bheaderd</text>
+  <text class="wb" x="358" y="190">checks every header itself,</text>
+  <text class="wb" x="358" y="207">keeps the chain with the most</text>
+  <text class="wb" x="358" y="224">work, and answers two questions:</text>
+  <text class="wb" x="358" y="241">the merkle root at a height, the tip</text>
+
+  <!-- consumers -->
+  <path class="line" d="M580 200H640"/>
+  <path class="line" d="M640 59V323"/>
+  <path class="line" d="M640 59H696" marker-end="url(#a)"/>
+  <rect class="box" x="700" y="28" width="240" height="62" rx="12"/>
+  <text class="h" x="716" y="54">Overlay host</text>
+  <text class="s" x="716" y="74">its chain tracker</text>
+  <path class="line" d="M640 147H696" marker-end="url(#a)"/>
+  <rect class="box" x="700" y="116" width="240" height="62" rx="12"/>
+  <text class="h" x="716" y="142">BRC-100 wallet</text>
+  <text class="s" x="716" y="162">as its ChainTracks URL</text>
+  <path class="line" d="M640 235H696" marker-end="url(#a)"/>
+  <rect class="box" x="700" y="204" width="240" height="62" rx="12"/>
+  <text class="h" x="716" y="230">Wallet in a browser</text>
+  <text class="s" x="716" y="250">the same, with CORS</text>
+  <path class="line" d="M640 323H696" marker-end="url(#a)"/>
+  <rect class="box" x="700" y="292" width="240" height="62" rx="12"/>
+  <text class="h" x="716" y="318">Any command</text>
+  <text class="s" x="716" y="338">plain GET routes</text>
+
+  <text class="lab" x="24" y="388">A source that lies is refused, counted and shown. It serves the programs on its own machine and holds no transactions, no keys and no accounts.</text>
+</svg>

@@ -12,14 +12,7 @@ the sources it is given, **checks every one itself**, keeps the chain with
 the most work, and serves it to the overlay host, the wallet and the
 commands beside it, each in the dialect it already speaks.
 
-```text
-   bulk header files     ─┐                      ┌─▶ an overlay host's chain tracker
-   a chaintracks service ─┼─▶ bheaderd ───────────┼─▶ a BRC-100 wallet ("ChainTracks URL")
-   another bheaderd       ─┤   check the work,    ├─▶ a wallet in a browser (CORS)
-   the WhatsOnChain API   ─┤   keep the most,     └─▶ any command (plain GET routes)
-   nodes, over p2p        ─┘
-                              store, answer
-```
+![Header sources propose, bheaderd checks every header and keeps the chain with the most work, and the programs on the same machine read it](docs/figures/header-daemon.svg)
 
 ## What it checks, and what it trusts
 

@@ -12,6 +12,8 @@ the sources it is given, **checks every one itself**, keeps the chain with
 the most work, and serves it to the overlay host, the wallet and the
 commands beside it, each in the dialect it already speaks.
 
+![Header sources propose, bheaderd checks every header and keeps the chain with the most work, and the programs on the same machine read it](docs/figures/header-daemon.svg)
+
 ```text
    bulk header files     ─┐                      ┌─▶ an overlay host's chain tracker
    a chaintracks service ─┼─▶ bheaderd ───────────┼─▶ a BRC-100 wallet ("ChainTracks URL")

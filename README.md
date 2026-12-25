@@ -14,15 +14,6 @@ commands beside it, each in the dialect it already speaks.
 
 ![Header sources propose, bheaderd checks every header and keeps the chain with the most work, and the programs on the same machine read it](docs/figures/header-daemon.svg)
 
-```text
-   bulk header files     ─┐                      ┌─▶ an overlay host's chain tracker
-   a chaintracks service ─┼─▶ bheaderd ───────────┼─▶ a BRC-100 wallet ("ChainTracks URL")
-   another bheaderd       ─┤   check the work,    ├─▶ a wallet in a browser (CORS)
-   the WhatsOnChain API   ─┤   keep the most,     └─▶ any command (plain GET routes)
-   nodes, over p2p        ─┘
-                              store, answer
-```
-
 ## What it checks, and what it trusts
 
 A source only proposes. A header is stored when, and only when:

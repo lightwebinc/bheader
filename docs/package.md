@@ -9,7 +9,7 @@ same routes.
 | --- | --- |
 | `chain` | the arithmetic: a header's hash, target and work, the difficulty rule, the network profiles |
 | `tracker` | the chain: `Offer` a header, ask for a root, subscribe to tips |
-| `source` | sources that feed a tracker: `Bulk`, `Chaintracks` |
+| `source` | sources that feed a tracker: `Bulk`, `Chaintracks`, `WhatsOnChain`, `Teranode`, `Lane`, `P2P` |
 | `api` | the HTTP routes over a tracker |
 
 ```go

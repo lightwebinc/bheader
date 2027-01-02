@@ -3,6 +3,13 @@
 All notable changes. Versions follow [semantic versioning](https://semver.org);
 until 1.0, a minor release may change the flags.
 
+## 0.5.1 - 2027-01-02
+
+### Changed
+
+- Dependency, toolchain and CI updates, and documentation brought current
+  with the code.
+
 ## 0.5.0 - 2026-12-20
 
 ### Added
